@@ -7,7 +7,7 @@ const CIPHER_VERSION = 1;
 // 加密固定参数，适配本地双击 file:// 打开，p=1
 const ENCRYPT_ARGON2 = {
   iterations: 3,
-  memorySize: 65536, // 64 MiB
+  memorySize: 1024 * 256,
   parallelism: 4,
 };
 
