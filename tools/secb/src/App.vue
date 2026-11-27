@@ -32,8 +32,8 @@
         </div>
 
         <el-form-item label="选项" prop="label">
-          <el-select class="w-full" v-model="formData.label" allow-create filterable no-data-text="无数据"
-            placeholder="例如: 账号、密码、记事等" @change="handleLabelChange">
+          <el-select class="w-full" v-model="formData.label" no-data-text="无数据" placeholder="例如: 账号、密码、记事等"
+            @change="handleLabelChange">
             <el-option v-for="item in options" :key="item.label" :label="item.label" :value="item.label" />
           </el-select>
         </el-form-item>
@@ -47,13 +47,30 @@
 
         <div class="button-group">
           <el-button class="flex-1" type="primary" @click="handleViewValue">查 看</el-button>
-          <el-button class="flex-1" type="primary" @click="handleAddOrModify">添加/修改</el-button>
+          <el-button class="flex-1" type="primary" @click="handleAdd">添 加</el-button>
+          <el-button class="flex-1" type="primary" @click="handleModify">修 改</el-button>
           <el-button class="flex-1" type="danger" @click="handleDelete">删 除</el-button>
         </div>
       </el-form>
       <footer>Argon2id · AES-256-GCM · 本地加密</footer>
     </el-card>
   </div>
+
+  <el-dialog v-model="addDialogVisible" title="添加" class="add-card" align-center>
+    <el-form ref="addFormRef" :model="addForm" :rules="addRules" label-position="top">
+      <el-form-item label="名称" prop="label">
+        <el-input v-model="addForm.label" placeholder="例如：账号、密码、记事" />
+      </el-form-item>
+      <el-form-item label="内容（双击全选）" prop="value">
+        <el-input v-model="addForm.value" type="textarea" :rows="6" placeholder="请输入内容..."
+          @dblclick="handleDblClickValue" />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="addDialogVisible = false">取 消</el-button>
+      <el-button type="primary" @click="confirmAdd">添 加</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <script setup>
@@ -137,39 +154,59 @@ const handleViewValue = () => {
   }
 }
 
-const handleAddOrModify = () => {
-  const label = formData.label.trim()
-  const val = formData.value.trim()
-  if (!label || !val) {
-    ElMessage.warning('标签和内容不能为空')
-    return
-  }
-  if (options.value.find(item => item.label === label)) {
-    handleModify()
-  } else {
-    handleAdd()
-  }
+const addFormRef = ref(null)
+const addDialogVisible = ref(false)
+const addForm = reactive({
+  label: '',
+  value: ''
+})
+const addRules = {
+  label: [{ required: true, message: '名称不能为空', trigger: 'blur' }],
+  value: [{ required: true, message: '内容不能为空', trigger: 'blur' }]
 }
 
 const handleAdd = () => {
-  options.value.push({
-    label: formData.label.trim(),
-    value: formData.value.trim()
-  });
-  sortOptions()
-  formData.valueDotHidden = true
-  ElMessage.success("添加成功")
+  addForm.label = ''
+  addForm.value = ''
+  addDialogVisible.value = true
+}
+
+const confirmAdd = async () => {
+  if (!addFormRef.value) return
+  await addFormRef.value.validate(async valid => {
+    if (!valid) return
+    const label = addForm.label.trim()
+    const val = addForm.value.trim()
+    const exist = options.value.find(x => x.label === label)
+    if (exist) {
+      ElMessage.warning('该名称已存在')
+      return
+    }
+    options.value.push({ label, value: val })
+    sortOptions()
+    addDialogVisible.value = false
+    ElMessage.success("添加成功")
+
+    formData.label = label
+    formData.value = val
+    formData.valueDotHidden = true
+  })
 }
 
 const handleModify = () => {
-  if (!formData.label) return
-  ElMessageBox.confirm('确认修改：' + formData.label, '', {
+  const label = formData.label.trim()
+  const val = formData.value.trim()
+  if (!label || !val) {
+    ElMessage.warning('名称和内容不能为空')
+    return
+  }
+  ElMessageBox.confirm('确认修改：' + label, '', {
     cancelButtonText: "取 消",
     confirmButtonText: '确 认',
     type: 'warning',
   }).then(() => {
-    const item = options.value.find(item => item.label === formData.label)
-    item.value = formData.value.trim()
+    const item = options.value.find(item => item.label === label)
+    item.value = val
     formData.valueDotHidden = true
     ElMessage.success("修改成功")
   }).catch(() => { })
@@ -386,6 +423,10 @@ const readFileAsText = (file) => {
   margin-bottom: 18px;
 }
 
+.button-group :deep(.el-button) {
+  margin-left: 0px;
+}
+
 .flex-1 {
   flex: 1;
 }
@@ -415,6 +456,23 @@ footer {
   .form-card {
     border-radius: 8px;
     border: none;
+  }
+}
+</style>
+
+<style>
+.add-card {
+  width: 90% !important;
+  max-width: 420px !important;
+}
+
+@media (max-width: 480px) {
+  .add-card {
+    width: 94% !important;
+  }
+
+  .el-message-box {
+    width: 84% !important;
   }
 }
 </style>
