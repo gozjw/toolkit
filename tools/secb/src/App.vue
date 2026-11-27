@@ -22,13 +22,13 @@
         </el-form-item>
 
         <el-form-item label="确认密码" prop="confirmPassword">
-          <el-input v-model="formData.confirmPassword" type="password" placeholder="用于加密" clearable
+          <el-input v-model="formData.confirmPassword" type="password" placeholder="用于加密并保存" clearable
             @keyup.enter="handleDownload" />
         </el-form-item>
 
         <div class="button-group">
           <el-button class="flex-1" type="primary" @click="handleDecode" :loading="decoding">解 密</el-button>
-          <el-button class="flex-1" type="success" @click="handleDownload" :loading="encoding">加密并下载</el-button>
+          <el-button class="flex-1" type="success" @click="handleDownload" :loading="encoding">保 存</el-button>
         </div>
 
         <el-form-item label="选项" prop="label">
@@ -62,7 +62,7 @@
         <el-input v-model="addForm.label" placeholder="例如：账号、密码、记事" />
       </el-form-item>
       <el-form-item label="内容（双击全选）" prop="value">
-        <el-input v-model="addForm.value" type="textarea" :rows="6" placeholder="请输入内容..."
+        <el-input v-model="addForm.value" class="font-mono" type="textarea" :rows="6" placeholder="请输入内容..."
           @dblclick="handleDblClickValue" />
       </el-form-item>
     </el-form>
