@@ -47,8 +47,8 @@
 
         <div class="button-group">
           <el-button class="flex-1" type="primary" @click="handleViewValue">查 看</el-button>
-          <el-button class="flex-1" type="primary" @click="handleAdd">添 加</el-button>
-          <el-button class="flex-1" type="primary" @click="handleModify">修 改</el-button>
+          <el-button class="flex-1" type="success" @click="handleAdd">添 加</el-button>
+          <el-button class="flex-1" type="warning" @click="handleModify">修 改</el-button>
           <el-button class="flex-1" type="danger" @click="handleDelete">删 除</el-button>
         </div>
       </el-form>
