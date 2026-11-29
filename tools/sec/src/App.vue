@@ -5,7 +5,7 @@
         :inactive-icon="Sunny" />
       <el-form ref="formRef" :model="formData" :rules="rules" :hide-required-asterisk="true" label-position="top">
         <el-form-item label="文件" prop="fileName">
-          <input class="hidden-input" ref="fileInputRef" type="file" accept=".secb" @change="handleFileChange" />
+          <input class="hidden-input" ref="fileInputRef" type="file" accept=".sec" @change="handleFileChange" />
           <el-input v-model="formData.fileName" readonly placeholder="选择文件" @click="triggerFileInput"
             class="cursor-pointer">
             <template #prefix>
@@ -346,20 +346,20 @@ const newFileName = () => {
   let cleanName = formData.fileName.trim()
 
   if (!cleanName) {
-    return `${timeStamp}.secb`
+    return `${timeStamp}.sec`
   }
-  if (!cleanName.endsWith('.secb')) {
-    return `${cleanName}_${timeStamp}.secb`
+  if (!cleanName.endsWith('.sec')) {
+    return `${cleanName}_${timeStamp}.sec`
   }
-  const timeRegex = /(_)?(\d{8})(?=\.secb$)/
+  const timeRegex = /(_)?(\d{8})(?=\.sec$)/
   if (timeRegex.test(cleanName)) {
     return cleanName.replace(timeRegex, (match, p1) => {
       return p1 ? `_${timeStamp}` : timeStamp
     })
   } else {
-    const lastIndex = cleanName.lastIndexOf('.secb')
+    const lastIndex = cleanName.lastIndexOf('.sec')
     const prefix = cleanName.substring(0, lastIndex)
-    return `${prefix}_${timeStamp}.secb`
+    return `${prefix}_${timeStamp}.sec`
   }
 }
 
