@@ -195,9 +195,14 @@ const confirmAdd = async () => {
 
 const handleModify = () => {
   const label = formData.label.trim()
+  const item = options.value.find(item => item.label === label)
+  if (!item) {
+    ElMessage.warning('名称不存在')
+    return
+  }
   const val = formData.value.trim()
-  if (!label || !val) {
-    ElMessage.warning('名称和内容不能为空')
+  if (!val) {
+    ElMessage.warning('内容不能为空')
     return
   }
   ElMessageBox.confirm('确认修改：' + label, '', {
@@ -205,7 +210,6 @@ const handleModify = () => {
     confirmButtonText: '确 认',
     type: 'warning',
   }).then(() => {
-    const item = options.value.find(item => item.label === label)
     item.value = val
     formData.valueDotHidden = true
     ElMessage.success("修改成功")
