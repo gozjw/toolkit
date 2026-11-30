@@ -465,6 +465,10 @@ footer {
 </style>
 
 <style>
+.el-dialog__title {
+  user-select: none;
+}
+
 .add-card {
   width: 90% !important;
   max-width: 420px !important;
