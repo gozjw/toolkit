@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	AppVersion   = "v1.11.0"
+	AppVersion   = "v1.14.0"
 	fekLen       = 32
 	saltBookLen  = 16
 	nonceBookLen = 12
@@ -42,7 +42,7 @@ var (
 	repoAbs   string
 	bookPath  string
 	blobRoot  string
-	mainPwd   []byte
+	mainPwd   []byte // 解锁后缓存用户密码，程序退出释放
 	cacheBook PasswordBook
 	unlocked  bool
 
@@ -413,10 +413,7 @@ func unlockRepoAt(base string) (PasswordBook, []byte, error) {
 		return nil, nil, err
 	}
 	b, err := decryptBook(p, bookFile)
-	if err != nil {
-		return nil, nil, err
-	}
-	return b, p, nil
+	return b, p, err
 }
 
 func openOrInitTargetRepo(targetBase string) (PasswordBook, []byte, error) {
@@ -437,11 +434,9 @@ func openOrInitTargetRepo(targetBase string) (PasswordBook, []byte, error) {
 }
 
 func copyBlob(srcBlob, dstBlob string) error {
-	// 优先硬链接
 	if err := os.Link(srcBlob, dstBlob); err == nil {
 		return nil
 	}
-	// 回退复制
 	in, err := os.Open(srcBlob)
 	if err != nil {
 		return err
@@ -455,12 +450,12 @@ func copyBlob(srcBlob, dstBlob string) error {
 	_, err = io.Copy(out, in)
 	return err
 }
+
 func syncBookToOther(srcBook PasswordBook, srcBlobDir string, dstBase string, dstBook PasswordBook, dstPwd []byte) error {
 	start := time.Now()
 	_, _, dstBookPath, dstBlobDir := repoPaths(dstBase)
 	var added, updated, skipped, failed, removed int
 
-	// 第一步：源存在的条目，同步到目标
 	for rel, srcEnt := range srcBook {
 		dstEnt, have := dstBook[rel]
 		if have && dstEnt.Meta != nil && srcEnt.Meta != nil && dstEnt.Meta.MTime.Equal(srcEnt.Meta.MTime) {
@@ -489,7 +484,6 @@ func syncBookToOther(srcBook PasswordBook, srcBlobDir string, dstBase string, ds
 		}
 	}
 
-	// 第二步：找出 B 有、A 没有的条目
 	var toRemove []string
 	for rel := range dstBook {
 		if _, ok := srcBook[rel]; !ok {
@@ -543,6 +537,7 @@ func safeJoin(root, rel string) (string, error) {
 	return targetClean, nil
 }
 
+// 计数器nonce：8字节大端counter + 4字节0填充，共12字节
 func encryptStream(in io.Reader, out io.Writer, fek []byte) error {
 	blkCipher, err := aes.NewCipher(fek)
 	if err != nil {
@@ -552,20 +547,21 @@ func encryptStream(in io.Reader, out io.Writer, fek []byte) error {
 	if err != nil {
 		return err
 	}
-
 	var hdr [4]byte
 	binary.BigEndian.PutUint32(hdr[:], uint32(blockSize))
 	if _, err := out.Write(hdr[:]); err != nil {
 		return err
 	}
-
+	var counter uint64 = 0
+	nonceBuf := make([]byte, 12)
 	for {
 		buf := bufPool.Get().([]byte)
 		n, err := in.Read(buf)
 		if n > 0 {
-			nonce := randBytes(noncePerBlk)
-			ct := gcm.Seal(nil, nonce, buf[:n], nil)
-			if _, err := out.Write(nonce); err != nil {
+			binary.BigEndian.PutUint64(nonceBuf[0:8], counter)
+			copy(nonceBuf[8:12], []byte{0, 0, 0, 0})
+			ct := gcm.Seal(nil, nonceBuf, buf[:n], nil)
+			if _, err := out.Write(nonceBuf); err != nil {
 				bufPool.Put(buf)
 				return err
 			}
@@ -573,6 +569,7 @@ func encryptStream(in io.Reader, out io.Writer, fek []byte) error {
 				bufPool.Put(buf)
 				return err
 			}
+			counter++
 		}
 		bufPool.Put(buf)
 		if err == io.EOF {
@@ -594,7 +591,6 @@ func decryptStream(in io.Reader, out io.Writer, fek []byte) error {
 	if err != nil {
 		return err
 	}
-
 	var hdr [4]byte
 	if _, err := io.ReadFull(in, hdr[:]); err != nil {
 		return errors.New("读取加密头失败")
@@ -603,7 +599,6 @@ func decryptStream(in io.Reader, out io.Writer, fek []byte) error {
 	if expectBlockSize != uint32(blockSize) {
 		return errors.New("块大小不匹配")
 	}
-
 	for {
 		nonce := make([]byte, noncePerBlk)
 		if _, err := io.ReadFull(in, nonce); err != nil {
@@ -651,13 +646,11 @@ func encryptSingleFileStream(relSlash string) (BookEntry, error) {
 	if err != nil {
 		return BookEntry{}, err
 	}
-
 	fek := randBytes(fekLen)
 	outFull := relPathToBlobPath(blobRoot, rel)
 	if err := ensureBlobDir(blobRoot, rel); err != nil {
 		return BookEntry{}, err
 	}
-
 	inF, err := os.Open(absPath)
 	if err != nil {
 		return BookEntry{}, err
@@ -668,7 +661,6 @@ func encryptSingleFileStream(relSlash string) (BookEntry, error) {
 		return BookEntry{}, err
 	}
 	defer outF.Close()
-
 	if err := encryptStream(inF, outF, fek); err != nil {
 		return BookEntry{}, err
 	}
@@ -682,7 +674,6 @@ func decryptSingleFileStream(outRoot string, rel string, entry BookEntry) error 
 		return err
 	}
 	defer encF.Close()
-
 	targetFile, err := safeJoin(outRoot, rel)
 	if err != nil {
 		return err
@@ -695,7 +686,6 @@ func decryptSingleFileStream(outRoot string, rel string, entry BookEntry) error 
 		return err
 	}
 	defer outF.Close()
-
 	if err := decryptStream(encF, outF, entry.FEK); err != nil {
 		return err
 	}
@@ -830,7 +820,6 @@ func main() {
 		if err != nil {
 			return
 		}
-
 		switch selStr {
 		case "1":
 			pat, err := readPrompt("搜索（*全部、*.pdf、dir/*）：")
@@ -884,7 +873,6 @@ func main() {
 				fmt.Printf("\n处理完成，耗时：%v\n新增 %d，更新 %d，跳过 %d\n",
 					time.Since(procStart), cntAdd, cntUpdate, cntSkip)
 			}
-
 		case "2":
 			if len(cacheBook) == 0 {
 				fmt.Println("仓库暂无数据")
@@ -929,7 +917,6 @@ func main() {
 			}
 			fmt.Printf("\n处理完成，耗时：%v\n还原 %d，跳过 %d\n",
 				time.Since(procStart), cntOk, cntSkip)
-
 		case "3":
 			if len(cacheBook) == 0 {
 				fmt.Println("仓库暂无数据")
@@ -978,20 +965,37 @@ func main() {
 				fmt.Printf("\n处理完成，耗时：%v，删除 %d\n",
 					time.Since(procStart), cntDel)
 			}
-
 		case "4":
+			oldPwd, err := readPassword("输入旧密码：")
+			if err != nil {
+				fmt.Println(err)
+				continue
+			}
+			tmpBook, err := decryptBook(oldPwd, bookPath)
+			for i := range oldPwd {
+				oldPwd[i] = 0
+			}
+			if err != nil {
+				fmt.Println("旧密码错误：", err)
+				continue
+			}
 			newPwd, err := readNewPassword()
 			if err != nil {
 				fmt.Println(err)
 				continue
 			}
-			mainPwd = newPwd
-			if err := saveCacheBook(); err != nil {
+			if err := encryptBook(tmpBook, newPwd, bookPath); err != nil {
 				fmt.Printf("\n保存仓库失败：%v\n", err)
 			} else {
-				fmt.Println("\n主密码已更新")
+				fmt.Println("\n主密码已更新，请重新解锁！")
+				// 修改密码，清空内存，回到解锁状态
+				cacheBook = nil
+				mainPwd = nil
+				unlocked = false
 			}
-
+			if !unlocked {
+				return
+			}
 		case "5":
 			targetDir, err := readPrompt("输入目标仓库根目录：")
 			if err != nil || targetDir == "" {
@@ -1006,11 +1010,13 @@ func main() {
 			if err != nil {
 				fmt.Printf("\n同步异常：%v\n", err)
 			}
-
 		case "0":
+			// 退出前内存擦除密码
+			for i := range mainPwd {
+				mainPwd[i] = 0
+			}
 			fmt.Println("退出 gsto")
 			return
-
 		default:
 			fmt.Println("无效选项")
 		}
