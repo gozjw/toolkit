@@ -811,8 +811,8 @@ func showMainMenu() {
 	fmt.Println("1. 添加/更新")
 	fmt.Println("2. 解密")
 	fmt.Println("3. 删除")
-	fmt.Println("4. 修改主密码")
-	fmt.Println("5. 同步到另一个仓库")
+	fmt.Println("4. 修改密码")
+	fmt.Println("5. 同步仓库")
 	fmt.Println("0. 退出")
 	fmt.Print("请选择：")
 }
