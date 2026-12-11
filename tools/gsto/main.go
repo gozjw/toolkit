@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	AppVersion   = "v1.21.0"
+	AppVersion   = "v1.23.0"
 	fekLen       = 32
 	saltBookLen  = 16
 	nonceBookLen = 12
@@ -66,6 +66,12 @@ type BookEntry struct {
 }
 
 type PasswordBook map[string]BookEntry
+
+func wipeBytes(b []byte) {
+	for i := range b {
+		b[i] = 0
+	}
+}
 
 func blobIDToBlobPath(baseDir, blobID string) string {
 	var prefix string
@@ -1067,9 +1073,7 @@ menuLoop:
 				continue
 			}
 			tmpBook, err := decryptBook(oldPwd, bookPath)
-			for i := range oldPwd {
-				oldPwd[i] = 0
-			}
+			wipeBytes(oldPwd)
 			if err != nil {
 				fmt.Println("旧密码错误：", err)
 				continue
@@ -1083,9 +1087,7 @@ menuLoop:
 
 			if err := encryptBook(tmpBook, newPwd, bookPath); err != nil {
 				fmt.Printf("\n保存仓库失败：%v\n", err)
-				for i := range newPwd {
-					newPwd[i] = 0
-				}
+				wipeBytes(newPwd)
 				continue
 			}
 			cacheBook = tmpBook
@@ -1098,13 +1100,16 @@ menuLoop:
 				continue
 			}
 			dstBook, dstPwd, err := openOrInitTargetRepo(targetDir)
+			defer wipeBytes(dstPwd)
 			if err != nil {
 				fmt.Printf("\n打开/初始化目标仓库失败：%v\n", err)
 				continue
 			}
 			err = syncBookToOther(cacheBook, blobRoot, targetDir, dstBook, dstPwd)
+			wipeBytes(dstPwd)
 			if err != nil {
 				fmt.Printf("\n同步异常：%v\n", err)
+				continue
 			}
 		case "0":
 			break menuLoop
@@ -1114,9 +1119,7 @@ menuLoop:
 	}
 
 	destroyCacheBook()
-	for i := range mainPwd {
-		mainPwd[i] = 0
-	}
+	wipeBytes(mainPwd)
 	mainPwd = nil
 	fmt.Println("\n退出 gsto")
 }
