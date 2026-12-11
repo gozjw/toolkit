@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	AppVersion   = "v1.19.1"
+	AppVersion   = "v1.21.0"
 	fekLen       = 32
 	saltBookLen  = 16
 	nonceBookLen = 12
@@ -209,23 +209,36 @@ func naturalLess(a, b string) bool {
 	return i < len(a)
 }
 
-func matchBookPattern(book PasswordBook, pattern string) ([]string, error) {
+// matchAnyPattern 判断字符串是否匹配patterns数组中任意一个glob
+func matchAnyPattern(name string, patterns []string) (bool, error) {
+	for _, pat := range patterns {
+		m, err := filepath.Match(pat, name)
+		if err != nil {
+			return false, fmt.Errorf("pattern %q 语法错误: %w", pat, err)
+		}
+		if m {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// matchBookMultiPattern 在密码本内多glob条件匹配，命中任意一条即返回，结果自动排序
+func matchBookMultiPattern(book PasswordBook, patterns []string) ([]string, error) {
 	start := time.Now()
-	var res []string
-	if pattern == "*" {
-		for rel := range book {
-			res = append(res, rel)
+	set := make(map[string]struct{})
+	for rel := range book {
+		ok, err := matchAnyPattern(rel, patterns)
+		if err != nil {
+			return nil, err
 		}
-	} else {
-		for rel := range book {
-			ok, err := filepath.Match(pattern, rel)
-			if err != nil {
-				return nil, err
-			}
-			if ok {
-				res = append(res, rel)
-			}
+		if ok {
+			set[rel] = struct{}{}
 		}
+	}
+	res := make([]string, 0, len(set))
+	for k := range set {
+		res = append(res, k)
 	}
 	sort.Slice(res, func(p, q int) bool {
 		return naturalLess(res[p], res[q])
@@ -234,9 +247,11 @@ func matchBookPattern(book PasswordBook, pattern string) ([]string, error) {
 	return res, nil
 }
 
-func scanLocalGlob(pattern string) ([]string, error) {
+// scanLocalGlob 本地文件扫描，支持多pattern，命中任意一个即匹配，自动去重
+func scanLocalGlob(patterns []string) ([]string, error) {
 	start := time.Now()
-	var list []string
+	set := make(map[string]struct{})
+
 	err := filepath.Walk(workRoot, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return nil
@@ -252,17 +267,23 @@ func scanLocalGlob(pattern string) ([]string, error) {
 			return nil
 		}
 		relSlash := filepath.ToSlash(rel)
-		ok, err := filepath.Match(pattern, relSlash)
+
+		m, err := matchAnyPattern(relSlash, patterns)
 		if err != nil {
 			return err
 		}
-		if ok {
-			list = append(list, relSlash)
+		if m {
+			set[relSlash] = struct{}{}
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+
+	list := make([]string, 0, len(set))
+	for k := range set {
+		list = append(list, k)
 	}
 	sort.Slice(list, func(p, q int) bool {
 		return naturalLess(list[p], list[q])
@@ -651,6 +672,7 @@ func encryptSingleFileStream(relSlash string) (BookEntry, error) {
 	if err != nil {
 		return BookEntry{}, err
 	}
+
 	oldEntry, existed := cacheBook[rel]
 	var blobID string
 	if existed {
@@ -659,11 +681,13 @@ func encryptSingleFileStream(relSlash string) (BookEntry, error) {
 		u := uuid.New()
 		blobID = hex.EncodeToString(u[:])
 	}
+
 	fek := randBytes(fekLen)
 	outFull := blobIDToBlobPath(blobRoot, blobID)
 	if err := ensureBlobDirByID(blobRoot, blobID); err != nil {
 		return BookEntry{}, err
 	}
+
 	inF, err := os.Open(absPath)
 	if err != nil {
 		return BookEntry{}, err
@@ -674,6 +698,7 @@ func encryptSingleFileStream(relSlash string) (BookEntry, error) {
 		return BookEntry{}, err
 	}
 	defer outF.Close()
+
 	if err := encryptStream(inF, outF, fek); err != nil {
 		return BookEntry{}, err
 	}
@@ -692,6 +717,7 @@ func decryptSingleFileStream(outRoot string, rel string, entry BookEntry) error 
 		return err
 	}
 	defer encF.Close()
+
 	targetFile, err := safeJoin(outRoot, rel)
 	if err != nil {
 		return err
@@ -704,6 +730,7 @@ func decryptSingleFileStream(outRoot string, rel string, entry BookEntry) error 
 		return err
 	}
 	defer outF.Close()
+
 	if err := decryptStream(encF, outF, entry.FEK); err != nil {
 		return err
 	}
@@ -853,13 +880,25 @@ menuLoop:
 		}
 		switch selStr {
 		case "1":
-			pat, err := readPrompt("搜索（*全部、*.pdf、dir/*）：")
-			if err != nil || pat == "" {
+			patInput, err := readPrompt("通配符搜索（cs/*;*.txt）：")
+			if err != nil || patInput == "" {
 				continue
 			}
-			list, err := scanLocalGlob(pat)
+			rawParts := strings.Split(patInput, ";")
+			var patterns []string
+			for _, s := range rawParts {
+				ts := strings.TrimSpace(s)
+				if ts != "" {
+					patterns = append(patterns, ts)
+				}
+			}
+			if len(patterns) == 0 {
+				continue
+			}
+
+			list, err := scanLocalGlob(patterns)
 			if err != nil {
-				fmt.Println("glob 模式错误：", err)
+				fmt.Printf("扫描错误：%v\n", err)
 				continue
 			}
 			if len(list) == 0 {
@@ -909,13 +948,24 @@ menuLoop:
 				fmt.Println("仓库暂无数据")
 				continue
 			}
-			pat, err := readPrompt("搜索（*全部、*.pdf、dir/*）：")
-			if err != nil || pat == "" {
+			patInput, err := readPrompt("通配符搜索（cs/*;*.txt）：")
+			if err != nil || patInput == "" {
 				continue
 			}
-			list, err := matchBookPattern(cacheBook, pat)
+			rawParts := strings.Split(patInput, ";")
+			var patterns []string
+			for _, s := range rawParts {
+				ts := strings.TrimSpace(s)
+				if ts != "" {
+					patterns = append(patterns, ts)
+				}
+			}
+			if len(patterns) == 0 {
+				continue
+			}
+			list, err := matchBookMultiPattern(cacheBook, patterns)
 			if err != nil {
-				fmt.Println("glob 模式错误：", err)
+				fmt.Printf("匹配错误：%v\n", err)
 				continue
 			}
 			if len(list) == 0 {
@@ -953,13 +1003,24 @@ menuLoop:
 				fmt.Println("仓库暂无数据")
 				continue
 			}
-			pat, err := readPrompt("搜索（*全部、*.pdf、dir/*）：")
-			if err != nil || pat == "" {
+			patInput, err := readPrompt("通配符搜索（cs/*;*.txt）：")
+			if err != nil || patInput == "" {
 				continue
 			}
-			list, err := matchBookPattern(cacheBook, pat)
+			rawParts := strings.Split(patInput, ";")
+			var patterns []string
+			for _, s := range rawParts {
+				ts := strings.TrimSpace(s)
+				if ts != "" {
+					patterns = append(patterns, ts)
+				}
+			}
+			if len(patterns) == 0 {
+				continue
+			}
+			list, err := matchBookMultiPattern(cacheBook, patterns)
 			if err != nil {
-				fmt.Println("glob 模式错误：", err)
+				fmt.Printf("匹配错误：%v\n", err)
 				continue
 			}
 			if len(list) == 0 {
@@ -1011,11 +1072,13 @@ menuLoop:
 				fmt.Println("旧密码错误：", err)
 				continue
 			}
+
 			newPwd, err := readNewPassword()
 			if err != nil {
 				fmt.Println(err)
 				continue
 			}
+
 			if err := encryptBook(tmpBook, newPwd, bookPath); err != nil {
 				fmt.Printf("\n保存仓库失败：%v\n", err)
 				for i := range newPwd {
@@ -1025,7 +1088,7 @@ menuLoop:
 			}
 			cacheBook = tmpBook
 			mainPwd = newPwd
-			fmt.Println("\n✅ 主密码已更新，当前会话继续使用！")
+			fmt.Println("\n主密码已更新，当前会话继续使用！")
 			continue
 		case "5":
 			targetDir, err := readPrompt("输入目标仓库根目录：")
