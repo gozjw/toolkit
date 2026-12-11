@@ -803,6 +803,10 @@ func showTitle() {
 	fmt.Printf("程序名称：gsto\n")
 	fmt.Printf("程序版本：%s\n", AppVersion)
 	fmt.Printf("工作目录：%s\n", workRoot)
+	total := len(cacheBook)
+	if total > 0 {
+		fmt.Printf("文件总数：%d\n", total)
+	}
 	fmt.Printf("=================================\n")
 }
 
@@ -919,7 +923,7 @@ menuLoop:
 			var cntAdd, cntUpdate, cntSkip int
 			for _, idx := range sel {
 				relSlash := list[idx-1]
-				oldEntry, existed := cacheBook[relSlash]
+				_, existed := cacheBook[relSlash]
 				ent, err := encryptSingleFileStream(relSlash)
 				if err != nil {
 					fmt.Printf("[跳过] %s：%v\n", relSlash, err)
@@ -927,8 +931,6 @@ menuLoop:
 					continue
 				}
 				if existed {
-					oldBlob := blobIDToBlobPath(blobRoot, oldEntry.BlobID)
-					_ = os.Remove(oldBlob)
 					fmt.Printf("[更新] %s\n", ent.RelPath)
 					cntUpdate++
 				} else {
