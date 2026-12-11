@@ -811,7 +811,7 @@ func main() {
 			fmt.Println("保存失败：", err)
 			return
 		}
-		fmt.Println("仓库已在，当前目录初始化完成")
+		fmt.Println("仓库初始化完成")
 	} else {
 		showTitle()
 		b, p, err := unlockRepoAt(workRoot)
