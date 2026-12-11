@@ -4,7 +4,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -19,13 +18,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/sys/windows"
 	"golang.org/x/term"
 )
 
 const (
-	AppVersion   = "v1.14.0"
+	AppVersion   = "v1.19.1"
 	fekLen       = 32
 	saltBookLen  = 16
 	nonceBookLen = 12
@@ -42,7 +42,7 @@ var (
 	repoAbs   string
 	bookPath  string
 	blobRoot  string
-	mainPwd   []byte // 解锁后缓存用户密码，程序退出释放
+	mainPwd   []byte
 	cacheBook PasswordBook
 	unlocked  bool
 
@@ -60,11 +60,27 @@ type FileMeta struct {
 
 type BookEntry struct {
 	RelPath string    `json:"relpath"`
+	BlobID  string    `json:"blob_id"`
 	FEK     []byte    `json:"fek"`
 	Meta    *FileMeta `json:"meta,omitempty"`
 }
 
 type PasswordBook map[string]BookEntry
+
+func blobIDToBlobPath(baseDir, blobID string) string {
+	var prefix string
+	if len(blobID) >= 2 {
+		prefix = blobID[:2]
+	} else {
+		prefix = "00"
+	}
+	return filepath.Join(baseDir, prefix, blobID+".enc")
+}
+
+func ensureBlobDirByID(baseDir, blobID string) error {
+	p := blobIDToBlobPath(baseDir, blobID)
+	return os.MkdirAll(filepath.Dir(p), 0755)
+}
 
 func repoExists(base string) bool {
 	p := filepath.Join(base, repoFolder, bookName)
@@ -154,18 +170,6 @@ func workRootRelativeMustUnderRootNotInRepo(absFile string) (string, error) {
 		return "", err
 	}
 	return filepath.ToSlash(rel), nil
-}
-
-func relPathToBlobPath(baseDir, rel string) string {
-	h := sha256.Sum256([]byte(rel))
-	hexStr := hex.EncodeToString(h[:])
-	prefix := hexStr[:2]
-	return filepath.Join(baseDir, prefix, hexStr+".enc")
-}
-
-func ensureBlobDir(baseDir, rel string) error {
-	p := relPathToBlobPath(baseDir, rel)
-	return os.MkdirAll(filepath.Dir(p), 0755)
 }
 
 func isDigit(c byte) bool {
@@ -462,13 +466,13 @@ func syncBookToOther(srcBook PasswordBook, srcBlobDir string, dstBase string, ds
 			skipped++
 			continue
 		}
-		if err := ensureBlobDir(dstBlobDir, rel); err != nil {
+		if err := ensureBlobDirByID(dstBlobDir, srcEnt.BlobID); err != nil {
 			fmt.Printf("[失败] %s 创建blob目录：%v\n", rel, err)
 			failed++
 			continue
 		}
-		srcBlob := relPathToBlobPath(srcBlobDir, rel)
-		dstBlob := relPathToBlobPath(dstBlobDir, rel)
+		srcBlob := blobIDToBlobPath(srcBlobDir, srcEnt.BlobID)
+		dstBlob := blobIDToBlobPath(dstBlobDir, srcEnt.BlobID)
 		if err := copyBlob(srcBlob, dstBlob); err != nil {
 			fmt.Printf("[失败] %s 复制blob：%v\n", rel, err)
 			failed++
@@ -499,7 +503,8 @@ func syncBookToOther(srcBook PasswordBook, srcBlobDir string, dstBase string, ds
 		ans, err := readPrompt("是否删除这些条目？(y/n)：")
 		if err == nil && strings.ToLower(ans) == "y" {
 			for _, rel := range toRemove {
-				blobPath := relPathToBlobPath(dstBlobDir, rel)
+				ent := dstBook[rel]
+				blobPath := blobIDToBlobPath(dstBlobDir, ent.BlobID)
 				_ = os.Remove(blobPath)
 				delete(dstBook, rel)
 				fmt.Printf("[移除] %s\n", rel)
@@ -537,7 +542,7 @@ func safeJoin(root, rel string) (string, error) {
 	return targetClean, nil
 }
 
-// 计数器nonce：8字节大端counter + 4字节0填充，共12字节
+// encryptStream 计数器nonce：8字节大端counter +4字节0填充，12字节
 func encryptStream(in io.Reader, out io.Writer, fek []byte) error {
 	blkCipher, err := aes.NewCipher(fek)
 	if err != nil {
@@ -646,9 +651,17 @@ func encryptSingleFileStream(relSlash string) (BookEntry, error) {
 	if err != nil {
 		return BookEntry{}, err
 	}
+	oldEntry, existed := cacheBook[rel]
+	var blobID string
+	if existed {
+		blobID = oldEntry.BlobID
+	} else {
+		u := uuid.New()
+		blobID = hex.EncodeToString(u[:])
+	}
 	fek := randBytes(fekLen)
-	outFull := relPathToBlobPath(blobRoot, rel)
-	if err := ensureBlobDir(blobRoot, rel); err != nil {
+	outFull := blobIDToBlobPath(blobRoot, blobID)
+	if err := ensureBlobDirByID(blobRoot, blobID); err != nil {
 		return BookEntry{}, err
 	}
 	inF, err := os.Open(absPath)
@@ -664,11 +677,16 @@ func encryptSingleFileStream(relSlash string) (BookEntry, error) {
 	if err := encryptStream(inF, outF, fek); err != nil {
 		return BookEntry{}, err
 	}
-	return BookEntry{RelPath: rel, FEK: fek, Meta: meta}, nil
+	return BookEntry{
+		RelPath: rel,
+		BlobID:  blobID,
+		FEK:     fek,
+		Meta:    meta,
+	}, nil
 }
 
 func decryptSingleFileStream(outRoot string, rel string, entry BookEntry) error {
-	encPath := relPathToBlobPath(blobRoot, rel)
+	encPath := blobIDToBlobPath(blobRoot, entry.BlobID)
 	encF, err := os.Open(encPath)
 	if err != nil {
 		return err
@@ -739,6 +757,18 @@ func parseSelection(input string, maxN int) ([]int, error) {
 		}
 	}
 	return out, nil
+}
+
+// destroyCacheBook 退出前销毁cacheBook，FEK内存置零，map清空
+func destroyCacheBook() {
+	for k, ent := range cacheBook {
+		for i := range ent.FEK {
+			ent.FEK[i] = 0
+		}
+		delete(cacheBook, k)
+	}
+	cacheBook = nil
+	unlocked = false
 }
 
 func showTitle() {
@@ -814,11 +844,12 @@ func main() {
 		unlocked = true
 	}
 
+menuLoop:
 	for {
 		showMainMenu()
 		selStr, err := readPrompt("")
 		if err != nil {
-			return
+			break
 		}
 		switch selStr {
 		case "1":
@@ -836,7 +867,7 @@ func main() {
 				continue
 			}
 			printMatchList(list)
-			selInput, err := readPrompt("选择序号（all / 1;3;5-7）：")
+			selInput, err := readPrompt("选择序号（all / 1;3;5‑7）：")
 			if err != nil || selInput == "" {
 				continue
 			}
@@ -857,7 +888,7 @@ func main() {
 					continue
 				}
 				if existed {
-					oldBlob := relPathToBlobPath(blobRoot, oldEntry.RelPath)
+					oldBlob := blobIDToBlobPath(blobRoot, oldEntry.BlobID)
 					_ = os.Remove(oldBlob)
 					fmt.Printf("[更新] %s\n", ent.RelPath)
 					cntUpdate++
@@ -892,7 +923,7 @@ func main() {
 				continue
 			}
 			printMatchList(list)
-			selInput, err := readPrompt("选择序号（all / 1;3;5-7）：")
+			selInput, err := readPrompt("选择序号（all / 1;3;5‑7）：")
 			if err != nil || selInput == "" {
 				continue
 			}
@@ -936,7 +967,7 @@ func main() {
 				continue
 			}
 			printMatchList(list)
-			selInput, err := readPrompt("选择序号（all / 1;3;5-7）：")
+			selInput, err := readPrompt("选择序号（all / 1;3;5‑7）：")
 			if err != nil || selInput == "" {
 				continue
 			}
@@ -949,11 +980,12 @@ func main() {
 			var cntDel int
 			for _, idx := range sel {
 				rel := list[idx-1]
-				p := relPathToBlobPath(blobRoot, rel)
+				ent := cacheBook[rel]
+				p := blobIDToBlobPath(blobRoot, ent.BlobID)
 				rmErr := os.Remove(p)
 				delete(cacheBook, rel)
 				if rmErr != nil {
-					fmt.Printf("[删除记录] blob 缺失 %s：%v\n", rel, rmErr)
+					fmt.Printf("[删除记录] blob缺失 %s：%v\n", rel, rmErr)
 				} else {
 					fmt.Printf("[删除] %s\n", rel)
 				}
@@ -986,16 +1018,15 @@ func main() {
 			}
 			if err := encryptBook(tmpBook, newPwd, bookPath); err != nil {
 				fmt.Printf("\n保存仓库失败：%v\n", err)
-			} else {
-				fmt.Println("\n主密码已更新，请重新解锁！")
-				// 修改密码，清空内存，回到解锁状态
-				cacheBook = nil
-				mainPwd = nil
-				unlocked = false
+				for i := range newPwd {
+					newPwd[i] = 0
+				}
+				continue
 			}
-			if !unlocked {
-				return
-			}
+			cacheBook = tmpBook
+			mainPwd = newPwd
+			fmt.Println("\n✅ 主密码已更新，当前会话继续使用！")
+			continue
 		case "5":
 			targetDir, err := readPrompt("输入目标仓库根目录：")
 			if err != nil || targetDir == "" {
@@ -1011,14 +1042,16 @@ func main() {
 				fmt.Printf("\n同步异常：%v\n", err)
 			}
 		case "0":
-			// 退出前内存擦除密码
-			for i := range mainPwd {
-				mainPwd[i] = 0
-			}
-			fmt.Println("退出 gsto")
-			return
+			break menuLoop
 		default:
 			fmt.Println("无效选项")
 		}
 	}
+
+	destroyCacheBook()
+	for i := range mainPwd {
+		mainPwd[i] = 0
+	}
+	mainPwd = nil
+	fmt.Println("退出 gsto")
 }
