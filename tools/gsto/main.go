@@ -1053,5 +1053,5 @@ menuLoop:
 		mainPwd[i] = 0
 	}
 	mainPwd = nil
-	fmt.Println("退出 gsto")
+	fmt.Println("\n退出 gsto")
 }
