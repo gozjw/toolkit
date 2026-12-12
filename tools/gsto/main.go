@@ -202,6 +202,7 @@ func setFileMeta(path string, meta *FileMeta) {
 	if meta.CTime.IsZero() {
 		return
 	}
+
 	h, err := windows.CreateFile(
 		windows.StringToUTF16Ptr(path),
 		windows.FILE_WRITE_ATTRIBUTES,
@@ -216,6 +217,7 @@ func setFileMeta(path string, meta *FileMeta) {
 		return
 	}
 	defer windows.CloseHandle(h)
+
 	ft := windows.NsecToFiletime(meta.CTime.UnixNano())
 	_ = windows.SetFileTime(h, &ft, nil, nil)
 }
@@ -362,7 +364,7 @@ func scanLocalGlob(patterns []string) ([]string, error) {
 func printMatchList(list []string) {
 	fmt.Println("\n匹配列表：")
 	for i, rel := range list {
-		fmt.Printf("%-4d %s\n", i+1, rel)
+		fmt.Printf("[%d] %s\n", i+1, rel)
 	}
 }
 
@@ -505,6 +507,7 @@ func unlockRepoAt(repoRoot string) (PasswordBook, []byte, string, error) {
 	if err != nil || selected == "" {
 		return nil, nil, "", err
 	}
+	fmt.Printf("密码文件：%s\n", selected)
 	p, err := readPassword("请输入密码：")
 	if err != nil {
 		return nil, nil, "", err
@@ -872,15 +875,16 @@ func parseSelection(input string, maxN int) ([]int, error) {
 }
 
 func showTitle() {
-	fmt.Printf("\n=================================\n")
-	fmt.Printf("程序名称：gsto\n")
-	fmt.Printf("程序版本：%s\n", AppVersion)
+	fmt.Printf("\n========= gsto %s ===============\n", AppVersion)
 	fmt.Printf("工作目录：%s\n", workRoot)
+	if bookPath != "" {
+		fmt.Printf("密码文件：%s\n", filepath.Base(bookPath))
+	}
 	total := len(cacheBook)
 	if total > 0 {
 		fmt.Printf("文件总数：%d\n", total)
 	}
-	fmt.Printf("=================================\n")
+	fmt.Printf("=======================================\n")
 }
 
 func showMainMenu() {
@@ -965,12 +969,15 @@ menuLoop:
 		showMainMenu()
 		selStr, err := readPrompt("")
 		if err != nil {
-			break
+			break menuLoop
 		}
 		switch selStr {
 		case "1":
 			patInput, err := readPrompt("通配符搜索（cs/*;*.txt）：")
-			if err != nil || patInput == "" {
+			if err != nil {
+				break menuLoop
+			}
+			if patInput == "" {
 				continue
 			}
 			var patterns []string
@@ -995,7 +1002,10 @@ menuLoop:
 			}
 			printMatchList(list)
 			selInput, err := readPrompt("选择序号（all / 1;3;5‑7）：")
-			if err != nil || selInput == "" {
+			if err != nil {
+				break menuLoop
+			}
+			if patInput == "" {
 				continue
 			}
 			sel, err := parseSelection(selInput, len(list))
@@ -1035,7 +1045,10 @@ menuLoop:
 				continue
 			}
 			patInput, err := readPrompt("通配符搜索（cs/*;*.txt）：")
-			if err != nil || patInput == "" {
+			if err != nil {
+				break menuLoop
+			}
+			if patInput == "" {
 				continue
 			}
 			var patterns []string
@@ -1059,7 +1072,10 @@ menuLoop:
 			}
 			printMatchList(list)
 			selInput, err := readPrompt("选择序号（all / 1;3;5‑7）：")
-			if err != nil || selInput == "" {
+			if err != nil {
+				break menuLoop
+			}
+			if patInput == "" {
 				continue
 			}
 			sel, err := parseSelection(selInput, len(list))
@@ -1089,7 +1105,10 @@ menuLoop:
 				continue
 			}
 			patInput, err := readPrompt("通配符搜索（cs/*;*.txt）：")
-			if err != nil || patInput == "" {
+			if err != nil {
+				break menuLoop
+			}
+			if patInput == "" {
 				continue
 			}
 			var patterns []string
@@ -1113,7 +1132,10 @@ menuLoop:
 			}
 			printMatchList(list)
 			selInput, err := readPrompt("选择序号（all / 1;3;5‑7）：")
-			if err != nil || selInput == "" {
+			if err != nil {
+				break menuLoop
+			}
+			if patInput == "" {
 				continue
 			}
 			sel, err := parseSelection(selInput, len(list))
@@ -1158,27 +1180,28 @@ menuLoop:
 			newPwd, err := readNewPassword()
 			if err != nil {
 				fmt.Println(err)
+				destroyBook(tmpBook)
 				continue
 			}
 
 			if err := encryptBook(tmpBook, newPwd, bookPath); err != nil {
 				fmt.Printf("\n保存仓库失败：%v\n", err)
 				wipeBytes(newPwd)
+				destroyBook(tmpBook)
 				continue
 			}
 			cacheBook = tmpBook
 			mainPwd = newPwd
-			fmt.Println("\n主密码已更新，当前会话继续使用！")
+			fmt.Println("\n修改密码成功。")
 		case "5":
 			targetDir, err := readPrompt("输入目标仓库根目录：")
-			if err != nil || targetDir == "" {
+			if err != nil {
+				break menuLoop
+			}
+			if targetDir == "" {
 				continue
 			}
 			dstBook, dstPwd, err := openOrInitTargetRepo(targetDir)
-			defer func() {
-				wipeBytes(dstPwd)
-				destroyBook(dstBook)
-			}()
 			if err != nil {
 				fmt.Printf("\n打开/初始化目标仓库失败：%v\n", err)
 				continue
