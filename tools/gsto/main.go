@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -46,7 +47,8 @@ var (
 	cacheBook PasswordBook
 	unlocked  bool
 
-	bufPool = sync.Pool{
+	lineReader = bufio.NewReader(os.Stdin)
+	bufPool    = sync.Pool{
 		New: func() any {
 			return make([]byte, blockSize)
 		},
@@ -467,9 +469,11 @@ func initRepo(base string, pwd []byte) (PasswordBook, error) {
 
 func readPrompt(prompt string) (string, error) {
 	fmt.Print(prompt)
-	var line string
-	_, err := fmt.Scanln(&line)
-	return strings.TrimSpace(line), err
+	line, err := lineReader.ReadString('\n')
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
 }
 
 func readPassword(prompt string) ([]byte, error) {
@@ -1005,7 +1009,7 @@ menuLoop:
 			if err != nil {
 				break menuLoop
 			}
-			if patInput == "" {
+			if selInput == "" {
 				continue
 			}
 			sel, err := parseSelection(selInput, len(list))
@@ -1075,7 +1079,7 @@ menuLoop:
 			if err != nil {
 				break menuLoop
 			}
-			if patInput == "" {
+			if selInput == "" {
 				continue
 			}
 			sel, err := parseSelection(selInput, len(list))
@@ -1135,7 +1139,7 @@ menuLoop:
 			if err != nil {
 				break menuLoop
 			}
-			if patInput == "" {
+			if selInput == "" {
 				continue
 			}
 			sel, err := parseSelection(selInput, len(list))
