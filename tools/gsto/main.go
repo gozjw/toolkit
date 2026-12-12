@@ -136,24 +136,28 @@ func selectBookFile(repoDir string) (string, error) {
 	if chosen != "" {
 		return chosen, nil
 	}
-	if len(list) == 0 {
+	switch len(list) {
+	case 0:
 		return "", nil
-	}
-	fmt.Println("\n仓库内找到多个 .gs 密码本：")
-	for i, p := range list {
-		fmt.Printf("%d. %s\n", i+1, p)
-	}
-	for {
-		s, err := readPrompt("请输入序号选择：")
-		if err != nil {
-			return "", err
+	case 1:
+		return list[0], nil
+	default:
+		fmt.Println("\n仓库内找到多个 .gs 密码本：")
+		for i, p := range list {
+			fmt.Printf("%d. %s\n", i+1, p)
 		}
-		n, err := strconv.Atoi(s)
-		if err != nil || n < 1 || n > len(list) {
-			fmt.Println("无效序号，重新输入")
-			continue
+		for {
+			s, err := readPrompt("请输入序号选择：")
+			if err != nil {
+				return "", err
+			}
+			n, err := strconv.Atoi(s)
+			if err != nil || n < 1 || n > len(list) {
+				fmt.Println("无效序号，重新输入")
+				continue
+			}
+			return list[n-1], nil
 		}
-		return list[n-1], nil
 	}
 }
 
