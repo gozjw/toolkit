@@ -213,15 +213,15 @@ func hasAnyBook(repoDir string) (bool, error) {
 	return len(list) > 0, nil
 }
 
-func detectCurrentDir() error {
-	cwd, err := os.Getwd()
+func detectWorkRoot(baseDir string) error {
+	abs, err := filepath.Abs(baseDir)
 	if err != nil {
 		return err
 	}
-	workRoot, err = filepath.Abs(cwd)
-	if err != nil {
-		return err
+	if err := os.Chdir(abs); err != nil {
+		return fmt.Errorf("切换工作目录失败: %w", err)
 	}
+	workRoot = abs
 	repoDir, repoAbs, _, blobRoot = repoPaths(workRoot)
 	return nil
 }
@@ -1379,11 +1379,11 @@ func doSync() {
 	}
 
 	skippedCnt := len(cacheBook) - len(workList)
-	fmt.Printf("\n==== 同步预检查结果 ====\n")
+	fmt.Printf("\n==== 预检查结果 ====\n")
 	fmt.Printf("待同步数量：%d\n", len(workList))
-	fmt.Printf("跳过数量：%d\n", skippedCnt)
+	fmt.Printf("跳过数量：%d\n\n", skippedCnt)
 	if len(workList) == 0 {
-		fmt.Println("没有需要同步的文件，无需操作。")
+		fmt.Println("没有需要同步的文件。")
 		wipeBytes(dstPwd)
 		destroyBook(dstBook)
 		return
@@ -1391,7 +1391,7 @@ func doSync() {
 
 	confirm, err := readPrompt("确认同步？(y/n)：")
 	if err != nil || strings.ToLower(confirm) != "y" {
-		fmt.Println("已取消同步，不做任何修改。")
+		fmt.Println("已取消同步。")
 		wipeBytes(dstPwd)
 		destroyBook(dstBook)
 		return
@@ -1416,29 +1416,31 @@ func doSync() {
 		syncRes.skipped, len(syncRes.failList), len(syncRes.toRemove))
 }
 
-func doCleanOrphanBlob() {
+type orphanRec struct {
+	bid     string
+	relPath string
+}
+
+func doCleanRepo() {
 	if bookPath == "" {
 		fmt.Println("未打开仓库，无法扫描blob")
 		return
 	}
-
 	_, _, _, blobDir := repoPaths(workRoot)
 
-	validBlob := make(map[string]bool)
+	validBlobInBook := make(map[string]bool)
 	bookMu.RLock()
 	for bid := range cacheBook {
-		validBlob[bid] = true
+		validBlobInBook[bid] = true
 	}
 	bookMu.RUnlock()
 
-	var orphanFiles []string
-
+	existBlobOnDisk := make(map[string]string)
 	subDirs, err := os.ReadDir(blobDir)
 	if err != nil {
 		fmt.Printf("读取blob目录失败: %v\n", err)
 		return
 	}
-
 	for _, sub := range subDirs {
 		if !sub.IsDir() {
 			continue
@@ -1454,47 +1456,85 @@ func doCleanOrphanBlob() {
 				continue
 			}
 			fName := e.Name()
-			ext := filepath.Ext(fName)
-			if ext != ".enc" {
+			if filepath.Ext(fName) != ".enc" {
 				continue
 			}
 			bid := strings.TrimSuffix(fName, ".enc")
-			fullPath := filepath.Join(subDirPath, fName)
+			existBlobOnDisk[bid] = filepath.Join(subDirPath, fName)
+		}
+	}
 
-			if !validBlob[bid] {
-				orphanFiles = append(orphanFiles, fullPath)
+	var orphanDiskFiles []string
+	var orphanRecords []orphanRec
+	for bid, fp := range existBlobOnDisk {
+		if !validBlobInBook[bid] {
+			orphanDiskFiles = append(orphanDiskFiles, fp)
+		}
+	}
+
+	bookMu.RLock()
+	for bid, ent := range cacheBook {
+		if _, ok := existBlobOnDisk[bid]; !ok {
+			orphanRecords = append(orphanRecords, orphanRec{bid: bid, relPath: ent.RelPath})
+		}
+	}
+	bookMu.RUnlock()
+
+	if len(orphanDiskFiles) > 0 {
+		fmt.Println("\n==== 孤儿文件（文件存在，密码本无记录） ====")
+		for i, fp := range orphanDiskFiles {
+			fmt.Printf("  [%d] %s\n", i+1, fp)
+		}
+		ans, err := readPrompt(fmt.Sprintf("\n共 %d 个，确认删除文件?(y/n): ", len(orphanDiskFiles)))
+		if err == nil && strings.ToLower(strings.TrimSpace(ans)) == "y" {
+			var delOk, delFail []string
+			for _, fp := range orphanDiskFiles {
+				err := os.Remove(fp)
+				if err != nil {
+					delFail = append(delFail, fmt.Sprintf("[失败] %s %v", fp, err))
+				} else {
+					delOk = append(delOk, fmt.Sprintf("[成功] %s", fp))
+				}
+			}
+			printGroups("删除结果", []group{
+				{"成功", delOk},
+				{"失败", delFail},
+			})
+		}
+	} else {
+		fmt.Println("\n未发现孤儿文件。")
+	}
+
+	if len(orphanRecords) > 0 {
+		fmt.Println("\n==== 孤儿记录（密码本存在，文件丢失）====\n", len(orphanRecords))
+		for i, it := range orphanRecords {
+			fmt.Printf("  [%d] %s\n", i+1, it.relPath)
+		}
+		ans, err := readPrompt(fmt.Sprintf("\n共 %d 条，确认删除记录?(y/n): ", len(orphanRecords)))
+		if err == nil && strings.ToLower(strings.TrimSpace(ans)) == "y" {
+			var recOk int
+			bookMu.Lock()
+			for _, it := range orphanRecords {
+				ent, has := cacheBook[it.bid]
+				if has {
+					wipeBytes(ent.FEK)
+					delete(cacheBook, it.bid)
+					recOk++
+				}
+			}
+			bookMu.Unlock()
+
+			if recOk > 0 {
+				if err := saveCacheBook(); err != nil {
+					fmt.Printf("\n保存密码本失败: %v\n", err)
+				}
 			}
 		}
+	} else {
+		fmt.Println("未发现孤儿记录。")
 	}
 
-	if len(orphanFiles) == 0 {
-		fmt.Println("未发现孤儿blob文件。")
-		return
-	}
-
-	fmt.Println("\n==== 孤儿blob文件（磁盘存在，密码本无记录）====")
-	for i, fp := range orphanFiles {
-		fmt.Printf("[%d] %s\n", i+1, fp)
-	}
-
-	ans, err := readPrompt(fmt.Sprintf("\n共 %d 个孤儿blob，确认删除?(y/n): ", len(orphanFiles)))
-	if err != nil || strings.ToLower(strings.TrimSpace(ans)) != "y" {
-		fmt.Println("取消删除，不做任何操作。")
-		return
-	}
-
-	procStart := time.Now()
-	var okList, failList []string
-	for _, fp := range orphanFiles {
-		err := os.Remove(fp)
-		if err != nil {
-			failList = append(failList, fmt.Sprintf("[失败] %s：%v", fp, err))
-		} else {
-			okList = append(okList, fmt.Sprintf("[删除] %s ok", fp))
-		}
-	}
-	fmt.Printf("\n处理完成，耗时：%v，删除 %d，失败 %d\n",
-		time.Since(procStart), len(okList), len(failList))
+	fmt.Println("\n扫描清理完成。")
 }
 
 type group struct {
@@ -1552,7 +1592,7 @@ func showMainMenu() {
 	fmt.Println("4. 修改密码")
 	fmt.Println("5. 重命名密码本")
 	fmt.Println("6. 同步到其他仓库")
-	fmt.Println("7. 清理孤儿文件")
+	fmt.Println("7. 清理仓库")
 	fmt.Println("0. 退出")
 	fmt.Print("请选择：")
 }
@@ -1565,16 +1605,43 @@ func showInitPrompt() {
 }
 
 func main() {
+	var targetWorkDir string
+	switch len(os.Args) {
+	case 1:
+		cwd, err := os.Getwd()
+		if err != nil {
+			fmt.Println("获取当前目录失败：", err)
+			return
+		}
+		targetWorkDir = cwd
+	case 2:
+		targetWorkDir = os.Args[1]
+		stat, err := os.Stat(targetWorkDir)
+		if err != nil {
+			fmt.Printf("目录 %q 访问失败：%v\n", targetWorkDir, err)
+			return
+		}
+		if !stat.IsDir() {
+			fmt.Printf("%q 不是目录\n", targetWorkDir)
+			return
+		}
+	default:
+		fmt.Println("用法：")
+		fmt.Printf("  %s           # 使用当前目录\n", filepath.Base(os.Args[0]))
+		fmt.Printf("  %s DIR       # 指定仓库所在目录\n", filepath.Base(os.Args[0]))
+		return
+	}
+
+	if err := detectWorkRoot(targetWorkDir); err != nil {
+		fmt.Println("初始化工作目录失败：", err)
+		return
+	}
+
 	workerPoolSize = max(runtime.NumCPU()*2, 2)
 
 	taskChan = make(chan *Task, 100)
 	for i := 0; i < workerPoolSize; i++ {
 		go workerLoop()
-	}
-
-	if err := detectCurrentDir(); err != nil {
-		fmt.Println("获取当前目录失败：", err)
-		return
 	}
 
 	hasBook, err := hasAnyBook(repoDir)
@@ -1651,15 +1718,13 @@ menuLoop:
 		case "6":
 			doSync()
 		case "7":
-			doCleanOrphanBlob()
+			doCleanRepo()
 		case "0":
 			break menuLoop
 		default:
 		}
 	}
-
 	close(taskChan)
-
 	destroyCacheBook()
 	wipeBytes(mainPwd)
 	mainPwd = nil
