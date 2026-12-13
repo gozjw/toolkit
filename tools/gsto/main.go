@@ -1269,6 +1269,53 @@ func doChangePassword() {
 	fmt.Println("\n修改密码成功。")
 }
 
+func doRenameBook() {
+	if bookPath == "" {
+		fmt.Println("未打开仓库，无法修改密码本名称。")
+		return
+	}
+
+	bookDir := filepath.Dir(bookPath)
+	oldBase := filepath.Base(bookPath)
+
+	input, err := readPrompt("请输入新文件名：")
+	if err != nil {
+		fmt.Println("操作取消")
+		return
+	}
+	newInput := strings.TrimSpace(input)
+	if newInput == "" {
+		fmt.Println("未输入，不修改。")
+		return
+	}
+
+	ext := filepath.Ext(newInput)
+	if strings.ToLower(ext) != ".gs" {
+		newInput = strings.TrimSuffix(newInput, ext) + ".gs"
+	}
+
+	if newInput == oldBase {
+		fmt.Println("新旧文件名相同，无需修改。")
+		return
+	}
+
+	newBookPath := filepath.Join(bookDir, newInput)
+
+	if _, err := os.Stat(newBookPath); err == nil {
+		fmt.Printf("错误：目标文件 %s 已经存在，禁止覆盖。\n", newInput)
+		return
+	}
+
+	err = os.Rename(bookPath, newBookPath)
+	if err != nil {
+		fmt.Printf("重命名失败: %v\n", err)
+		return
+	}
+
+	bookPath = newBookPath
+	fmt.Println("重命名成功。")
+}
+
 func doSync() {
 	targetDir, err := readPrompt("输入目标仓库根目录：")
 	if err != nil || targetDir == "" {
@@ -1424,7 +1471,8 @@ func showMainMenu() {
 	fmt.Println("2. 解密")
 	fmt.Println("3. 删除")
 	fmt.Println("4. 修改密码")
-	fmt.Println("5. 同步仓库")
+	fmt.Println("5. 重命名密码本")
+	fmt.Println("6. 同步仓库")
 	fmt.Println("0. 退出")
 	fmt.Print("请选择：")
 }
@@ -1519,6 +1567,8 @@ menuLoop:
 		case "4":
 			doChangePassword()
 		case "5":
+			doRenameBook()
+		case "6":
 			doSync()
 		case "0":
 			break menuLoop
