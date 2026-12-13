@@ -612,7 +612,7 @@ func unlockRepoAt(repoRoot string) (PasswordBook, []byte, string, error) {
 	if err != nil || selected == "" {
 		return nil, nil, "", err
 	}
-	fmt.Printf("密码文件：%s\n", selected)
+	fmt.Printf("密码本：%s\n", selected)
 	p, err := readPassword("请输入密码：")
 	if err != nil {
 		return nil, nil, "", err
@@ -1574,7 +1574,7 @@ func showTitle() {
 	fmt.Printf("\n========= gsto %s ===============\n", AppVersion)
 	fmt.Printf("工作目录：%s\n", workRoot)
 	if bookPath != "" {
-		fmt.Printf("密码文件：%s\n", filepath.Base(bookPath))
+		fmt.Printf("密码本：%s\n", filepath.Base(bookPath))
 	}
 	bookMu.RLock()
 	total := len(cacheBook)
