@@ -1308,6 +1308,7 @@ func doSync() {
 		return
 	}
 
+	fmt.Println("仓库初始化完成，开始同步...")
 	procStart := time.Now()
 	syncRes, err := syncBookToOther(cacheBook, blobRoot, targetDir, dstBook, dstPwd)
 	wipeBytes(dstPwd)
