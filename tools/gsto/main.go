@@ -1570,17 +1570,53 @@ func splitPatterns(input string) []string {
 	return out
 }
 
+type titleLine struct {
+	label string
+	value string
+}
+
+func calcDisplayWidth(s string) int {
+	w := 0
+	for _, r := range s {
+		switch {
+		case r >= 0x4E00 && r <= 0x9FFF:
+			w += 2
+		default:
+			w += 1
+		}
+	}
+	return w
+}
+
 func showTitle() {
 	fmt.Printf("\n========= gsto %s ===============\n", AppVersion)
-	fmt.Printf("工作目录：%s\n", workRoot)
-	if bookPath != "" {
-		fmt.Printf("密码本：%s\n", filepath.Base(bookPath))
-	}
+
 	bookMu.RLock()
 	total := len(cacheBook)
 	bookMu.RUnlock()
-	fmt.Printf("文件总数：%d\n", total)
-	fmt.Printf("并发数：%d\n", workerPoolSize)
+
+	var lines []titleLine
+	lines = append(lines, titleLine{label: "工作目录：", value: workRoot})
+	if bookPath != "" {
+		lines = append(lines, titleLine{label: "密码本：", value: filepath.Base(bookPath)})
+	}
+	lines = append(lines, titleLine{label: "文件总数：", value: strconv.Itoa(total)})
+	lines = append(lines, titleLine{label: "并发数：", value: strconv.Itoa(workerPoolSize)})
+
+	maxLabelW := 0
+	for _, item := range lines {
+		w := calcDisplayWidth(item.label)
+		if w > maxLabelW {
+			maxLabelW = w
+		}
+	}
+
+	for _, item := range lines {
+		need := max(maxLabelW-calcDisplayWidth(item.label), 0)
+		prefix := strings.Repeat(" ", need)
+		fmt.Printf("%s%s%s\n", prefix, item.label, item.value)
+	}
+
 	fmt.Printf("=======================================\n")
 }
 
