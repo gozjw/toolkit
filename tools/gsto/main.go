@@ -27,15 +27,16 @@ import (
 )
 
 const (
-	AppVersion      = "v1.25.0"
-	fekLen          = 32
-	saltBookLen     = 16
-	nonceBookLen    = 12
-	noncePerBlk     = 12
-	tagSize         = 16
-	blockSize       = 1 << 20 // 1 MiB
-	repoFolder      = ".gsto"
-	defaultBookName = "book.gs"
+	AppVersion   = "v1.26.0"
+	fekLen       = 32
+	saltBookLen  = 16
+	nonceBookLen = 12
+	noncePerBlk  = 12
+	tagSize      = 16
+	blockSize    = 1 << 20 // 1 MiB
+	repoFolder   = ".gsto"
+	blockSuffix  = ".ge"
+	bookSuffix   = ".gs"
 )
 
 var (
@@ -48,6 +49,8 @@ var (
 
 	bookMu    sync.RWMutex
 	cacheBook PasswordBook
+
+	defaultBookName = "book" + bookSuffix
 
 	lineReader = bufio.NewReader(os.Stdin)
 	bufPool    = sync.Pool{
@@ -154,7 +157,7 @@ func blobIDToBlobPath(baseDir, blobID string) string {
 	if len(blobID) >= 2 {
 		prefix = blobID[:2]
 	}
-	return filepath.Join(baseDir, prefix, blobID+".enc")
+	return filepath.Join(baseDir, prefix, blobID+blockSuffix)
 }
 
 func ensureBlobDirByID(baseDir, blobID string) error {
@@ -184,7 +187,7 @@ func findBookFile(repoDir string) (list []string, err error) {
 		if e.Name() == defaultBookName {
 			return []string{filepath.Join(repoDir, e.Name())}, nil
 		}
-		if filepath.Ext(e.Name()) == ".gs" {
+		if filepath.Ext(e.Name()) == bookSuffix {
 			list = append(list, filepath.Join(repoDir, e.Name()))
 		}
 	}
@@ -202,22 +205,22 @@ func selectBookFile(repoDir string) (string, error) {
 	case 1:
 		return list[0], nil
 	default:
-		fmt.Println("\n仓库内找到多个 .gs 密码本：")
+		fmt.Printf("\n仓库内找到多个 %s 密码本：\n", bookSuffix)
 		for i, p := range list {
 			fmt.Printf("%d. %s\n", i+1, p)
 		}
-		for {
-			s, err := readPrompt("请输入序号选择：")
-			if err != nil {
-				return "", err
-			}
-			n, err := strconv.Atoi(s)
-			if err != nil || n < 1 || n > len(list) {
-				fmt.Println("无效序号，重新输入")
-				continue
-			}
-			return list[n-1], nil
+		s, err := readPrompt("请输入序号选择：")
+		if err != nil {
+			return "", err
 		}
+		if s == "" {
+			return "", errors.New("未选择！")
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > len(list) {
+			return "", errors.New("无效序号！")
+		}
+		return list[n-1], nil
 	}
 }
 
@@ -1314,8 +1317,8 @@ func doRenameBook() {
 	}
 
 	ext := filepath.Ext(newInput)
-	if strings.ToLower(ext) != ".gs" {
-		newInput = strings.TrimSuffix(newInput, ext) + ".gs"
+	if strings.ToLower(ext) != bookSuffix {
+		newInput = strings.TrimSuffix(newInput, ext) + bookSuffix
 	}
 
 	if newInput == oldBase {
@@ -1480,10 +1483,10 @@ func doCleanRepo() {
 				continue
 			}
 			fName := e.Name()
-			if filepath.Ext(fName) != ".enc" {
+			if filepath.Ext(fName) != blockSuffix {
 				continue
 			}
-			bid := strings.TrimSuffix(fName, ".enc")
+			bid := strings.TrimSuffix(fName, blockSuffix)
 			existBlobOnDisk[bid] = filepath.Join(subDirPath, fName)
 		}
 	}
