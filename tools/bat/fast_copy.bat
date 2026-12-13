@@ -33,7 +33,7 @@ robocopy "!SRC!" "!DST!" ^
 /E ^
 /R:2 ^
 /W:3 ^
-/XD "$RECYCLE.BIN" "System Volume Information" "$Recycle.Bin" ^
+/XD "$RECYCLE.BIN" "System Volume Information" "$Recycle.Bin" "$Extend" ^
 /A-:SH ^
 /NP
 
