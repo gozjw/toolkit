@@ -1395,7 +1395,7 @@ func showInitPrompt() {
 }
 
 func main() {
-	workerPoolSize = max(runtime.NumCPU(), 2)
+	workerPoolSize = max(runtime.NumCPU()*2, 2)
 
 	taskChan = make(chan Task, 100)
 	for i := 0; i < workerPoolSize; i++ {
