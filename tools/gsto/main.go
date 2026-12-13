@@ -59,6 +59,22 @@ var (
 	taskChan       chan *Task
 	wg             sync.WaitGroup
 	workerPoolSize int
+
+	skipSystemNames = map[string]bool{
+		// windows
+		"$recycle.bin":              true,
+		"system volume information": true,
+		"recovery":                  true,
+		"config.msi":                true,
+		"pagefile.sys":              true,
+		"hiberfil.sys":              true,
+		"swapfile.sys":              true,
+		// linux
+		"lost+found": true,
+		// macos
+		".ds_store": true,
+		".trashes":  true,
+	}
 )
 
 type TaskType int
@@ -380,6 +396,14 @@ func scanLocalGlob(patterns []string) ([]string, error) {
 		if err != nil {
 			return nil
 		}
+
+		if skipSystemNames[strings.ToLower(filepath.Base(p))] {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
 		if info.IsDir() {
 			if filepath.Base(p) == repoFolder {
 				return filepath.SkipDir
