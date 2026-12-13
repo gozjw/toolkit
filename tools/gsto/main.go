@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -153,36 +152,32 @@ func repoPaths(base string) (dir, abs, book, blob string) {
 	return
 }
 
-func findBookFile(repoDir string) (chosen string, list []string, err error) {
+func findBookFile(repoDir string) (list []string, err error) {
 	entries, err := os.ReadDir(repoDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", nil, nil
+			return nil, nil
 		}
-		return "", nil, err
+		return nil, err
 	}
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
 		}
+		if e.Name() == defaultBookName {
+			return []string{filepath.Join(repoDir, e.Name())}, nil
+		}
 		if filepath.Ext(e.Name()) == ".gs" {
 			list = append(list, filepath.Join(repoDir, e.Name()))
 		}
 	}
-	defaultPath := filepath.Join(repoDir, defaultBookName)
-	if slices.Contains(list, defaultPath) {
-		return defaultPath, list, nil
-	}
-	return "", list, nil
+	return list, nil
 }
 
 func selectBookFile(repoDir string) (string, error) {
-	chosen, list, err := findBookFile(repoDir)
+	list, err := findBookFile(repoDir)
 	if err != nil {
 		return "", err
-	}
-	if chosen != "" {
-		return chosen, nil
 	}
 	switch len(list) {
 	case 0:
@@ -210,7 +205,7 @@ func selectBookFile(repoDir string) (string, error) {
 }
 
 func hasAnyBook(repoDir string) (bool, error) {
-	_, list, err := findBookFile(repoDir)
+	list, err := findBookFile(repoDir)
 	if err != nil {
 		return false, err
 	}
@@ -631,27 +626,27 @@ func unlockRepoAt(repoRoot string) (PasswordBook, []byte, string, error) {
 	return b, p, selected, nil
 }
 
-func openOrInitTargetRepo(targetBase string) (PasswordBook, []byte, error) {
+func openOrInitTargetRepo(targetBase string) (PasswordBook, []byte, string, error) {
 	absBase, err := filepath.Abs(targetBase)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
-	rd, _, _, _ := repoPaths(absBase)
+	rd, _, defaultBookPath, _ := repoPaths(absBase)
 	hasBook, err := hasAnyBook(rd)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	if hasBook {
-		b, p, _, err := unlockRepoAt(absBase)
-		return b, p, err
+		b, p, selectedBookPath, err := unlockRepoAt(absBase)
+		return b, p, selectedBookPath, err
 	}
 	fmt.Println("目录暂无仓库，将新建。")
 	pwd, err := readNewPassword()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	bk, err := initRepo(absBase, pwd)
-	return bk, pwd, err
+	return bk, pwd, defaultBookPath, err
 }
 
 func findEntryByRelPath(book PasswordBook, relPath string) *BookEntry {
@@ -926,18 +921,15 @@ func submitTasks(tasks []Task) []TaskResult {
 	return results
 }
 
-func syncBookToOther(srcBook PasswordBook, srcBlobDir, dstBase string, dstBook PasswordBook, dstPwd []byte) (SyncResult, error) {
-	dstRepoDir, _, _, dstBlobDir := repoPaths(dstBase)
-	chosenBook, _, err := findBookFile(dstRepoDir)
-	if err != nil || chosenBook == "" {
-		return SyncResult{}, errors.New("目标仓库密码本缺失")
-	}
+type syncItem struct {
+	rel    string
+	srcEnt BookEntry
+}
 
-	type item struct {
-		rel    string
-		srcEnt BookEntry
-	}
-	var workList []item
+func syncBookToOther(srcBook, dstBook PasswordBook, srcBlobDir, dstBase, dstBookPath string, dstPwd []byte) (SyncResult, error) {
+	_, _, _, dstBlobDir := repoPaths(dstBase)
+
+	var workList []syncItem
 	var tasks []Task
 
 	for _, srcEnt := range srcBook {
@@ -946,7 +938,7 @@ func syncBookToOther(srcBook PasswordBook, srcBlobDir, dstBase string, dstBook P
 			continue
 		}
 		_ = ensureBlobDirByID(dstBlobDir, srcEnt.BlobID)
-		workList = append(workList, item{rel: srcEnt.RelPath, srcEnt: srcEnt})
+		workList = append(workList, syncItem{rel: srcEnt.RelPath, srcEnt: srcEnt})
 		tasks = append(tasks, Task{
 			typ:     TaskCopyBlob,
 			srcBlob: blobIDToBlobPath(srcBlobDir, srcEnt.BlobID),
@@ -1005,7 +997,7 @@ func syncBookToOther(srcBook PasswordBook, srcBlobDir, dstBase string, dstBook P
 		}
 	}
 
-	if err := encryptBook(dstBook, dstPwd, chosenBook); err != nil {
+	if err := encryptBook(dstBook, dstPwd, dstBookPath); err != nil {
 		return SyncResult{}, fmt.Errorf("保存目标仓库失败: %w", err)
 	}
 
@@ -1302,7 +1294,7 @@ func doSync() {
 		return
 	}
 
-	dstBook, dstPwd, err := openOrInitTargetRepo(targetDir)
+	dstBook, dstPwd, dstBookPath, err := openOrInitTargetRepo(targetDir)
 	if err != nil {
 		fmt.Printf("\n打开/初始化目标仓库失败：%v\n", err)
 		return
@@ -1310,7 +1302,7 @@ func doSync() {
 
 	fmt.Println("仓库初始化完成，开始同步...")
 	procStart := time.Now()
-	syncRes, err := syncBookToOther(cacheBook, blobRoot, targetDir, dstBook, dstPwd)
+	syncRes, err := syncBookToOther(cacheBook, dstBook, blobRoot, targetDir, dstBookPath, dstPwd)
 	wipeBytes(dstPwd)
 	destroyBook(dstBook)
 	if err != nil {
