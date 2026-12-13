@@ -1416,6 +1416,87 @@ func doSync() {
 		syncRes.skipped, len(syncRes.failList), len(syncRes.toRemove))
 }
 
+func doCleanOrphanBlob() {
+	if bookPath == "" {
+		fmt.Println("未打开仓库，无法扫描blob")
+		return
+	}
+
+	_, _, _, blobDir := repoPaths(workRoot)
+
+	validBlob := make(map[string]bool)
+	bookMu.RLock()
+	for bid := range cacheBook {
+		validBlob[bid] = true
+	}
+	bookMu.RUnlock()
+
+	var orphanFiles []string
+
+	subDirs, err := os.ReadDir(blobDir)
+	if err != nil {
+		fmt.Printf("读取blob目录失败: %v\n", err)
+		return
+	}
+
+	for _, sub := range subDirs {
+		if !sub.IsDir() {
+			continue
+		}
+		subDirPath := filepath.Join(blobDir, sub.Name())
+		entries, err := os.ReadDir(subDirPath)
+		if err != nil {
+			fmt.Printf("读取子目录 %s 失败: %v\n", subDirPath, err)
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			fName := e.Name()
+			ext := filepath.Ext(fName)
+			if ext != ".enc" {
+				continue
+			}
+			bid := strings.TrimSuffix(fName, ".enc")
+			fullPath := filepath.Join(subDirPath, fName)
+
+			if !validBlob[bid] {
+				orphanFiles = append(orphanFiles, fullPath)
+			}
+		}
+	}
+
+	if len(orphanFiles) == 0 {
+		fmt.Println("未发现孤儿blob文件。")
+		return
+	}
+
+	fmt.Println("\n==== 孤儿blob文件（磁盘存在，密码本无记录）====")
+	for i, fp := range orphanFiles {
+		fmt.Printf("[%d] %s\n", i+1, fp)
+	}
+
+	ans, err := readPrompt(fmt.Sprintf("\n共 %d 个孤儿blob，确认删除?(y/n): ", len(orphanFiles)))
+	if err != nil || strings.ToLower(strings.TrimSpace(ans)) != "y" {
+		fmt.Println("取消删除，不做任何操作。")
+		return
+	}
+
+	procStart := time.Now()
+	var okList, failList []string
+	for _, fp := range orphanFiles {
+		err := os.Remove(fp)
+		if err != nil {
+			failList = append(failList, fmt.Sprintf("[失败] %s：%v", fp, err))
+		} else {
+			okList = append(okList, fmt.Sprintf("[删除] %s ok", fp))
+		}
+	}
+	fmt.Printf("\n处理完成，耗时：%v，删除 %d，失败 %d\n",
+		time.Since(procStart), len(okList), len(failList))
+}
+
 type group struct {
 	title string
 	lines []string
@@ -1458,9 +1539,7 @@ func showTitle() {
 	bookMu.RLock()
 	total := len(cacheBook)
 	bookMu.RUnlock()
-	if total > 0 {
-		fmt.Printf("文件总数：%d\n", total)
-	}
+	fmt.Printf("文件总数：%d\n", total)
 	fmt.Printf("并发数：%d\n", workerPoolSize)
 	fmt.Printf("=======================================\n")
 }
@@ -1472,7 +1551,8 @@ func showMainMenu() {
 	fmt.Println("3. 删除")
 	fmt.Println("4. 修改密码")
 	fmt.Println("5. 重命名密码本")
-	fmt.Println("6. 同步仓库")
+	fmt.Println("6. 同步到其他仓库")
+	fmt.Println("7. 清理孤儿文件")
 	fmt.Println("0. 退出")
 	fmt.Print("请选择：")
 }
@@ -1570,6 +1650,8 @@ menuLoop:
 			doRenameBook()
 		case "6":
 			doSync()
+		case "7":
+			doCleanOrphanBlob()
 		case "0":
 			break menuLoop
 		default:
