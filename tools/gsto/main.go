@@ -447,13 +447,6 @@ func printEntryMatchList(list []*BookEntry) {
 	}
 }
 
-func printMatchList(list []string) {
-	fmt.Println("\n匹配列表：")
-	for i, rel := range list {
-		fmt.Printf("[%d] %s\n", i+1, rel)
-	}
-}
-
 func parseSelection(input string, maxN int) ([]int, error) {
 	input = strings.ToLower(input)
 	if input == "all" || input == "a" {
@@ -1157,7 +1150,16 @@ func doEncrypt() {
 		fmt.Println("没有匹配本地文件")
 		return
 	}
-	printMatchList(list)
+
+	fmt.Println("\n匹配列表：")
+	for i, rel := range list {
+		ent := findEntryByRelPath(cacheBook, rel)
+		if ent == nil {
+			fmt.Printf("[%d][新增] %s\n", i+1, rel)
+		} else {
+			fmt.Printf("[%d][更新] %s\n", i+1, rel)
+		}
+	}
 
 	selInput, err := readPrompt("选择序号（all / 1;3;5-7）：")
 	if err != nil || selInput == "" {
@@ -1226,7 +1228,7 @@ func doEncrypt() {
 		fmt.Printf("\n保存仓库失败：%v\n", err)
 		return
 	}
-	fmt.Printf("\n处理完成，耗时：%v\n新增 %d，更新 %d，跳过 %d，失败 %d\n",
+	fmt.Printf("\n处理完成，耗时：%v\n新增 %d，更新 %d，跳过 %d，失败 %d 。\n",
 		time.Since(procStart), len(addList), len(updateList), len(skipList), len(failList))
 }
 
@@ -1295,7 +1297,7 @@ func doDecrypt() {
 		{"成功", okList},
 		{"失败", failList},
 	})
-	fmt.Printf("\n处理完成，耗时：%v\n还原 %d，失败 %d\n", time.Since(procStart), len(okList), len(failList))
+	fmt.Printf("\n处理完成，耗时：%v\n还原 %d，失败 %d 。\n", time.Since(procStart), len(okList), len(failList))
 }
 
 func doDelete() {
@@ -1372,7 +1374,7 @@ func doDelete() {
 		fmt.Printf("\n保存仓库失败：%v\n", err)
 		return
 	}
-	fmt.Printf("\n处理完成，耗时：%v，删除 %d，失败 %d\n", time.Since(procStart), len(okList), len(failList))
+	fmt.Printf("\n处理完成，耗时：%v\n，删除 %d，失败 %d 。\n", time.Since(procStart), len(okList), len(failList))
 }
 
 func doChangePassword() {
