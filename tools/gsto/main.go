@@ -1695,6 +1695,12 @@ func main() {
 		return
 	}
 
+	exePath, err := os.Executable()
+	if err == nil {
+		base := strings.ToLower(filepath.Base(exePath))
+		skipSystemNames[base] = true
+	}
+
 	if err := detectWorkRoot(targetWorkDir); err != nil {
 		fmt.Println("初始化工作目录失败：", err)
 		return
