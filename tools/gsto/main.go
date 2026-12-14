@@ -1739,6 +1739,12 @@ func showInitPrompt() {
 	fmt.Print("请选择：")
 }
 
+func printHelp() {
+	fmt.Println("文件加密工具，用法：")
+	fmt.Printf("  %s           # 使用当前目录\n", filepath.Base(os.Args[0]))
+	fmt.Printf("  %s DIR       # 指定仓库所在目录\n", filepath.Base(os.Args[0]))
+}
+
 func main() {
 	var targetWorkDir string
 	switch len(os.Args) {
@@ -1750,7 +1756,12 @@ func main() {
 		}
 		targetWorkDir = cwd
 	case 2:
-		targetWorkDir = os.Args[1]
+		arg1 := os.Args[1]
+		if arg1 == "-h" || arg1 == "--help" {
+			printHelp()
+			return
+		}
+		targetWorkDir = arg1
 		stat, err := os.Stat(targetWorkDir)
 		if err != nil {
 			fmt.Printf("目录 %q 访问失败：%v\n", targetWorkDir, err)
@@ -1761,9 +1772,7 @@ func main() {
 			return
 		}
 	default:
-		fmt.Println("用法：")
-		fmt.Printf("  %s           # 使用当前目录\n", filepath.Base(os.Args[0]))
-		fmt.Printf("  %s DIR       # 指定仓库所在目录\n", filepath.Base(os.Args[0]))
+		printHelp()
 		return
 	}
 
