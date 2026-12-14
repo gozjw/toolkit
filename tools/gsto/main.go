@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -61,6 +62,7 @@ var (
 
 	taskChan       chan *Task
 	wg             sync.WaitGroup
+	prog           *TaskProgress
 	workerPoolSize int
 
 	skipSystemNames = map[string]bool{
@@ -98,7 +100,8 @@ type Task struct {
 	srcBlob string
 	dstBlob string
 
-	Result *TaskResult
+	Result   *TaskResult
+	progress *TaskProgress
 }
 
 type TaskResult struct {
@@ -898,6 +901,10 @@ func doTask(task *Task) {
 		}
 	}
 	task.Result = &res
+
+	if task.progress != nil {
+		task.progress.OneDone()
+	}
 }
 
 func workerLoop() {
@@ -906,11 +913,59 @@ func workerLoop() {
 	}
 }
 
+type TaskProgress struct {
+	total    int
+	doneCnt  atomic.Uint64
+	stopChan chan struct{}
+}
+
+func (t *TaskProgress) Reset(total int) {
+	t.total = total
+	t.doneCnt.Store(0)
+	t.stopChan = make(chan struct{})
+}
+
+func (t *TaskProgress) Run() {
+	if t.total <= 1 {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-t.stopChan:
+				return
+			case <-ticker.C:
+				d := t.doneCnt.Load()
+				pct := float64(d) / float64(t.total) * 100
+				fmt.Printf("\r[进度] %d/%d  (%.1f%%)   ", d, t.total, pct)
+			}
+		}
+	}()
+}
+
+func (t *TaskProgress) OneDone() {
+	t.doneCnt.Add(1)
+}
+
+func (t *TaskProgress) Close() {
+	if t.total <= 1 {
+		return
+	}
+	fmt.Printf("\r[进度] %d/%d  (100.0%%)   ", t.total, t.total)
+	close(t.stopChan)
+	fmt.Println()
+}
+
 func submitTasks(tasks []*Task) []*TaskResult {
 	total := len(tasks)
 	if total == 0 {
 		return nil
 	}
+
+	prog.Reset(len(tasks))
+	prog.Run()
 
 	for _, t := range tasks {
 		wg.Add(1)
@@ -918,6 +973,7 @@ func submitTasks(tasks []*Task) []*TaskResult {
 	}
 
 	wg.Wait()
+	prog.Close()
 
 	results := make([]*TaskResult, 0, total)
 	for _, t := range tasks {
@@ -947,9 +1003,10 @@ func syncBookToOther(srcBook, dstBook PasswordBook, srcBlobDir, dstBase, dstBook
 		_ = ensureBlobDirByID(dstBlobDir, srcEnt.BlobID)
 		workList = append(workList, syncItem{rel: srcEnt.RelPath, srcEnt: srcEnt})
 		tasks = append(tasks, &Task{
-			typ:     TaskCopyBlob,
-			srcBlob: blobIDToBlobPath(srcBlobDir, srcEnt.BlobID),
-			dstBlob: blobIDToBlobPath(dstBlobDir, srcEnt.BlobID),
+			typ:      TaskCopyBlob,
+			srcBlob:  blobIDToBlobPath(srcBlobDir, srcEnt.BlobID),
+			dstBlob:  blobIDToBlobPath(dstBlobDir, srcEnt.BlobID),
+			progress: prog,
 		})
 	}
 
@@ -1057,7 +1114,12 @@ func doEncrypt() {
 		if ent := findEntryByRelPath(cacheBook, relSlash); ent != nil {
 			oldBlobID = ent.BlobID
 		}
-		tasks = append(tasks, &Task{typ: TaskEncrypt, relPath: relSlash, oldBlobID: oldBlobID})
+		tasks = append(tasks, &Task{
+			typ:       TaskEncrypt,
+			relPath:   relSlash,
+			oldBlobID: oldBlobID,
+			progress:  prog,
+		})
 	}
 	bookMu.RUnlock()
 
@@ -1156,7 +1218,12 @@ func doDecrypt() {
 		if ent == nil {
 			continue
 		}
-		tasks = append(tasks, &Task{typ: TaskDecrypt, relPath: rel, entry: ent})
+		tasks = append(tasks, &Task{
+			typ:      TaskDecrypt,
+			relPath:  rel,
+			entry:    ent,
+			progress: prog,
+		})
 	}
 	bookMu.RUnlock()
 
@@ -1227,7 +1294,12 @@ func doDelete() {
 		if ent == nil {
 			continue
 		}
-		tasks = append(tasks, &Task{typ: TaskDelete, relPath: rel, entry: ent})
+		tasks = append(tasks, &Task{
+			typ:      TaskDelete,
+			relPath:  rel,
+			entry:    ent,
+			progress: prog,
+		})
 	}
 	bookMu.RUnlock()
 
@@ -1707,7 +1779,7 @@ func main() {
 	}
 
 	workerPoolSize = max(runtime.NumCPU()*2, 2)
-
+	prog = &TaskProgress{}
 	taskChan = make(chan *Task, 100)
 	for i := 0; i < workerPoolSize; i++ {
 		go workerLoop()
