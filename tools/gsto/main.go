@@ -1133,7 +1133,7 @@ func doList() {
 
 	fmt.Printf("\n==== 文件列表，共 %d 条记录 ====\n", len(list))
 	for i, item := range list {
-		fmt.Printf("[%d] %s %s\n", i+1, item.mtime, item.rel)
+		fmt.Printf("[%d] [%s] %s\n", i+1, item.mtime, item.rel)
 	}
 	fmt.Println()
 }
