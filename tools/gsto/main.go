@@ -911,12 +911,14 @@ type TaskProgress struct {
 	total    int
 	doneCnt  atomic.Uint64
 	stopChan chan struct{}
+	closed   atomic.Bool
 }
 
 func (t *TaskProgress) Reset(total int) {
 	t.total = total
 	t.doneCnt.Store(0)
 	t.stopChan = make(chan struct{})
+	t.closed.Store(false)
 }
 
 func (t *TaskProgress) Run() {
@@ -931,6 +933,9 @@ func (t *TaskProgress) Run() {
 			case <-t.stopChan:
 				return
 			case <-ticker.C:
+				if t.closed.Load() {
+					return
+				}
 				d := t.doneCnt.Load()
 				pct := float64(d) / float64(t.total) * 100
 				fmt.Printf("\r[进度] %d/%d  (%.1f%%)   ", d, t.total, pct)
@@ -947,6 +952,7 @@ func (t *TaskProgress) Close() {
 	if t.total <= 1 {
 		return
 	}
+	t.closed.Store(true)
 	fmt.Printf("\r[进度] %d/%d  (100.0%%)   ", t.total, t.total)
 	close(t.stopChan)
 	fmt.Println()
