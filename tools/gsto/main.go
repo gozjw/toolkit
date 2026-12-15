@@ -1095,7 +1095,7 @@ func doList() {
 		for _, ent := range cacheBook {
 			mTimeStr := "-"
 			if ent.Meta != nil && !ent.Meta.MTime.IsZero() {
-				mTimeStr = ent.Meta.MTime.Format("2006‑01‑02 15:04:05")
+				mTimeStr = ent.Meta.MTime.Format(time.DateTime)
 			}
 			list = append(list, listItem{
 				rel:   ent.RelPath,
@@ -1111,7 +1111,7 @@ func doList() {
 		for _, ent := range entList {
 			mTimeStr := "-"
 			if ent.Meta != nil && !ent.Meta.MTime.IsZero() {
-				mTimeStr = ent.Meta.MTime.Format("2006‑01‑02 15:04:05")
+				mTimeStr = ent.Meta.MTime.Format(time.DateTime)
 			}
 			list = append(list, listItem{
 				rel:   ent.RelPath,
@@ -1163,7 +1163,7 @@ func doListDir() {
 }
 
 func doEncrypt() {
-	patInput, err := readPrompt("通配符搜索（cs/*;*.txt）：")
+	patInput, err := readPrompt("通配符过滤（cs/*;*.txt）：")
 	if err != nil || patInput == "" {
 		return
 	}
@@ -1275,7 +1275,7 @@ func doDecrypt() {
 		return
 	}
 
-	patInput, err := readPrompt("通配符搜索（cs/*;*.txt）：")
+	patInput, err := readPrompt("通配符过滤（cs/*;*.txt）：")
 	if err != nil || patInput == "" {
 		return
 	}
@@ -1343,7 +1343,7 @@ func doDelete() {
 		return
 	}
 
-	patInput, err := readPrompt("通配符搜索（cs/*;*.txt）：")
+	patInput, err := readPrompt("通配符过滤（cs/*;*.txt）：")
 	if err != nil || patInput == "" {
 		return
 	}
