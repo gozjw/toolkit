@@ -1131,6 +1131,37 @@ func doList() {
 	fmt.Println()
 }
 
+func doListDir() {
+	if len(cacheBook) == 0 {
+		fmt.Println("仓库暂无数据")
+		return
+	}
+
+	set := make(map[string]struct{})
+	for _, ent := range cacheBook {
+		dir := filepath.Dir(ent.RelPath)
+		if dir == "." {
+			continue
+		}
+		set[dir] = struct{}{}
+	}
+
+	dirs := make([]string, 0, len(set))
+	for d := range set {
+		dirs = append(dirs, d)
+	}
+
+	sort.Slice(dirs, func(i, j int) bool {
+		return naturalLess(dirs[i], dirs[j])
+	})
+
+	fmt.Printf("\n==== 目录列表，共 %d 个目录 ====\n", len(dirs))
+	for i, d := range dirs {
+		fmt.Printf("[%d] %s\n", i+1, d)
+	}
+	fmt.Println()
+}
+
 func doEncrypt() {
 	patInput, err := readPrompt("通配符搜索（cs/*;*.txt）：")
 	if err != nil || patInput == "" {
@@ -1151,15 +1182,20 @@ func doEncrypt() {
 		return
 	}
 
+	var addCnt, updateCnt int
 	fmt.Println("\n匹配列表：")
 	for i, rel := range list {
 		ent := findEntryByRelPath(cacheBook, rel)
 		if ent == nil {
+			addCnt++
 			fmt.Printf("[%d][新增] %s\n", i+1, rel)
 		} else {
+			updateCnt++
 			fmt.Printf("[%d][更新] %s\n", i+1, rel)
 		}
 	}
+
+	fmt.Printf("\n[匹配统计] 新增：%d 更新：%d\n\n", addCnt, updateCnt)
 
 	selInput, err := readPrompt("选择序号（all / 1;3;5-7）：")
 	if err != nil || selInput == "" {
@@ -1755,14 +1791,15 @@ func showTitle() {
 
 func showMainMenu() {
 	showTitle()
-	fmt.Println("1. 查看")
-	fmt.Println("2. 添加/更新")
-	fmt.Println("3. 解密")
-	fmt.Println("4. 删除")
-	fmt.Println("5. 修改密码")
-	fmt.Println("6. 重命名密码本")
-	fmt.Println("7. 同步到其他仓库")
-	fmt.Println("8. 清理仓库")
+	fmt.Println("1. 查看文件列表")
+	fmt.Println("2. 查看目录列表")
+	fmt.Println("3. 添加/更新")
+	fmt.Println("4. 解密")
+	fmt.Println("5. 删除")
+	fmt.Println("6. 修改密码")
+	fmt.Println("7. 重命名密码本")
+	fmt.Println("8. 同步到其他仓库")
+	fmt.Println("9. 清理仓库")
 	fmt.Println("0. 退出")
 	fmt.Print("请选择：")
 }
@@ -1891,18 +1928,20 @@ menuLoop:
 		case "1":
 			doList()
 		case "2":
-			doEncrypt()
+			doListDir()
 		case "3":
-			doDecrypt()
+			doEncrypt()
 		case "4":
-			doDelete()
+			doDecrypt()
 		case "5":
-			doChangePassword()
+			doDelete()
 		case "6":
-			doRenameBook()
+			doChangePassword()
 		case "7":
-			doSync()
+			doRenameBook()
 		case "8":
+			doSync()
+		case "9":
 			doCleanRepo()
 		case "0":
 			break menuLoop
