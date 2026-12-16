@@ -1711,6 +1711,21 @@ func doCleanRepo() {
 		fmt.Println("未发现孤儿记录。")
 	}
 
+	afterSubDirs, _ := os.ReadDir(blobDir)
+	for _, sub := range afterSubDirs {
+		if !sub.IsDir() {
+			continue
+		}
+		subDirPath := filepath.Join(blobDir, sub.Name())
+		inner, errInner := os.ReadDir(subDirPath)
+		if errInner != nil {
+			continue
+		}
+		if len(inner) == 0 {
+			os.Remove(subDirPath)
+		}
+	}
+
 	fmt.Println("\n扫描清理完成。")
 }
 
