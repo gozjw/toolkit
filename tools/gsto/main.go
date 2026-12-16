@@ -28,7 +28,8 @@ import (
 )
 
 const (
-	AppVersion   = "v1.26.0"
+	appName      = "gsto"
+	appVersion   = "v1.26.0"
 	fekLen       = 32
 	saltBookLen  = 16
 	nonceBookLen = 12
@@ -295,7 +296,7 @@ func workRootRelativeMustUnderRootNotInRepo(absFile string) (string, error) {
 		return "", errors.New("文件不在仓库目录下，禁止添加")
 	}
 	if fileSlash == repoSlash || strings.HasPrefix(fileSlash, repoSlash+"/") {
-		return "", errors.New(".gsto 内部文件不允许加密")
+		return "", fmt.Errorf("%s 内部文件不允许加密", repoFolder)
 	}
 	rel, err := filepath.Rel(workRoot, fAbs)
 	if err != nil {
@@ -1270,7 +1271,7 @@ func doEncrypt() {
 		fmt.Printf("\n保存仓库失败：%v\n", err)
 		return
 	}
-	fmt.Printf("\n处理完成，耗时：%v\n新增 %d，更新 %d，跳过 %d，失败 %d 。\n",
+	fmt.Printf("\n处理完成，耗时：%v\n新增：%d 更新：%d 跳过：%d 失败：%d\n",
 		time.Since(procStart), len(addList), len(updateList), len(skipList), len(failList))
 }
 
@@ -1339,7 +1340,8 @@ func doDecrypt() {
 		{"成功", okList},
 		{"失败", failList},
 	})
-	fmt.Printf("\n处理完成，耗时：%v\n还原 %d，失败 %d 。\n", time.Since(procStart), len(okList), len(failList))
+	fmt.Printf("\n解密完成，耗时：%v\n还原：%d 失败：%d\n",
+		time.Since(procStart), len(okList), len(failList))
 }
 
 func doDelete() {
@@ -1416,7 +1418,8 @@ func doDelete() {
 		fmt.Printf("\n保存仓库失败：%v\n", err)
 		return
 	}
-	fmt.Printf("\n处理完成，耗时：%v\n，删除 %d，失败 %d 。\n", time.Since(procStart), len(okList), len(failList))
+	fmt.Printf("\n删除完成，耗时：%v\n，删除：%d 失败：%d\n",
+		time.Since(procStart), len(okList), len(failList))
 }
 
 func doChangePassword() {
@@ -1594,7 +1597,7 @@ func doSync() {
 		{"更新", syncRes.updateList},
 		{"失败", syncRes.failList},
 	})
-	fmt.Printf("\n同步完成，耗时：%v\n新增 %d，更新 %d，跳过 %d，失败 %d，待移除 %d\n",
+	fmt.Printf("\n同步完成，耗时：%v\n新增：%d 更新：%d 跳过：%d 失败：%d 待移除：%d\n",
 		time.Since(procStart), len(syncRes.addList), len(syncRes.updateList),
 		syncRes.skipped, len(syncRes.failList), len(syncRes.toRemove))
 }
@@ -1826,9 +1829,19 @@ func showTitle() {
 		items = append(items, cellItem{"密码本", filepath.Base(bookPath)})
 	}
 
-	fmt.Printf("\n========= gsto %s =========================\n", AppVersion)
+	const lineTotalLen = 50
+	appInfo := fmt.Sprintf(" %s %s ", appName, appVersion)
+	infoW := calcDisplayWidth(appInfo)
+	remain := lineTotalLen - infoW
+
+	left := 10
+	right := remain - left
+
+	headerLine := strings.Repeat("=", left) + appInfo + strings.Repeat("=", right)
+	fmt.Printf("\n%s\n", headerLine)
+
 	showOnCell(items, "：", "    ")
-	fmt.Printf("=================================================\n")
+	fmt.Printf("%s\n", strings.Repeat("=", lineTotalLen))
 }
 
 type menuItem struct {
@@ -1850,6 +1863,12 @@ func printHelp() {
 }
 
 func main() {
+	exePath, err := os.Executable()
+	if err == nil {
+		base := strings.ToLower(filepath.Base(exePath))
+		skipSystemNames[base] = true
+	}
+
 	var targetWorkDir string
 	switch len(os.Args) {
 	case 1:
@@ -1878,12 +1897,6 @@ func main() {
 	default:
 		printHelp()
 		return
-	}
-
-	exePath, err := os.Executable()
-	if err == nil {
-		base := strings.ToLower(filepath.Base(exePath))
-		skipSystemNames[base] = true
 	}
 
 	if err := detectWorkRoot(targetWorkDir); err != nil {
@@ -1999,5 +2012,5 @@ menuLoop:
 	destroyCacheBook()
 	wipeBytes(mainPwd)
 	mainPwd = nil
-	fmt.Println("\n退出 gsto")
+	fmt.Printf("\n退出 %s\n", appName)
 }
