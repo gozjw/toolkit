@@ -1747,7 +1747,7 @@ func splitPatterns(input string) []string {
 	return out
 }
 
-type titleLine struct {
+type cellItem struct {
 	label string
 	value string
 }
@@ -1765,49 +1765,60 @@ func calcDisplayWidth(s string) int {
 	return w
 }
 
-func showTitle() {
-	fmt.Printf("\n========= gsto %s ===============\n", AppVersion)
+func showOnCell(items []cellItem, kSpace, cSpace string) {
+	maxLblLeft := 0
+	maxCelllRight := 0
+	maxLb2Left := 0
 
-	total := len(cacheBook)
-
-	var lines []titleLine
-	lines = append(lines, titleLine{label: "工作目录：", value: workRoot})
-	if bookPath != "" {
-		lines = append(lines, titleLine{label: "密码本：", value: filepath.Base(bookPath)})
-	}
-	lines = append(lines, titleLine{label: "文件总数：", value: strconv.Itoa(total)})
-	lines = append(lines, titleLine{label: "并发数：", value: strconv.Itoa(workerPoolSize)})
-
-	maxLabelW := 0
-	for _, item := range lines {
-		w := calcDisplayWidth(item.label)
-		if w > maxLabelW {
-			maxLabelW = w
+	for i, p := range items {
+		lw := calcDisplayWidth(p.label)
+		if i%2 == 0 {
+			if lw > maxLblLeft {
+				maxLblLeft = lw
+			}
+			cw := calcDisplayWidth(p.value)
+			if cw > maxCelllRight {
+				maxCelllRight = cw
+			}
+		} else {
+			if lw > maxLb2Left {
+				maxLb2Left = lw
+			}
 		}
 	}
 
-	for _, item := range lines {
-		need := max(maxLabelW-calcDisplayWidth(item.label), 0)
-		prefix := strings.Repeat(" ", need)
-		fmt.Printf("%s%s%s\n", prefix, item.label, item.value)
-	}
+	for i := 0; i < len(items); i += 2 {
+		p0 := items[i]
+		pad0 := maxLblLeft - calcDisplayWidth(p0.label)
+		cell0 := maxCelllRight - calcDisplayWidth(p0.value)
+		line := strings.Repeat(" ", pad0) + p0.label + kSpace + p0.value + strings.Repeat(" ", cell0)
 
-	fmt.Printf("=======================================\n")
+		if i+1 < len(items) {
+			p1 := items[i+1]
+			pad1 := maxLb2Left - calcDisplayWidth(p1.label)
+			line += cSpace + strings.Repeat(" ", pad1) + p1.label + kSpace + p1.value
+		}
+		fmt.Println(line)
+	}
 }
 
-func showMainMenu() {
-	showTitle()
-	fmt.Println("1. 查看文件列表")
-	fmt.Println("2. 查看目录列表")
-	fmt.Println("3. 添加/更新")
-	fmt.Println("4. 解密")
-	fmt.Println("5. 删除")
-	fmt.Println("6. 修改密码")
-	fmt.Println("7. 重命名密码本")
-	fmt.Println("8. 同步到其他仓库")
-	fmt.Println("9. 清理仓库")
-	fmt.Println("0. 退出")
-	fmt.Print("请选择：")
+func showTitle() {
+	var items []cellItem
+	items = append(items, cellItem{"工作目录", workRoot})
+	items = append(items, cellItem{"并发数", strconv.Itoa(workerPoolSize)})
+	items = append(items, cellItem{"记录总数", strconv.Itoa(len(cacheBook))})
+	if bookPath != "" {
+		items = append(items, cellItem{"密码本", filepath.Base(bookPath)})
+	}
+
+	fmt.Printf("\n========= gsto %s =========================\n", AppVersion)
+	showOnCell(items, "：", "    ")
+	fmt.Printf("=================================================\n")
+}
+
+type Menu struct {
+	Key    string
+	Action func()
 }
 
 func showInitPrompt() {
@@ -1923,37 +1934,52 @@ func main() {
 		bookPath = selectedPath
 	}
 
+	mainMenu := []Menu{
+		{Key: "查看文件列表", Action: doList},
+		{Key: "查看目录列表", Action: doListDir},
+		{Key: "添加/更新", Action: doEncrypt},
+		{Key: "解密", Action: doDecrypt},
+		{Key: "删除", Action: doDelete},
+		{Key: "修改密码", Action: doChangePassword},
+		{Key: "重命名密码本", Action: doRenameBook},
+		{Key: "同步到其他仓库", Action: doSync},
+		{Key: "清理仓库", Action: doCleanRepo},
+	}
+
+	var menuPair []cellItem
+	for i, v := range mainMenu {
+		menuPair = append(menuPair, cellItem{
+			label: strconv.Itoa(i + 1),
+			value: v.Key,
+		})
+	}
+	menuPair = append(menuPair, cellItem{label: "0", value: "退出"})
+
 menuLoop:
 	for {
-		showMainMenu()
+		showTitle()
+		showOnCell(menuPair, ". ", "    ")
+
+		fmt.Print("请选择：")
 		selStr, err := readPrompt("")
 		if err != nil {
 			break
 		}
-		switch selStr {
-		case "1":
-			doList()
-		case "2":
-			doListDir()
-		case "3":
-			doEncrypt()
-		case "4":
-			doDecrypt()
-		case "5":
-			doDelete()
-		case "6":
-			doChangePassword()
-		case "7":
-			doRenameBook()
-		case "8":
-			doSync()
-		case "9":
-			doCleanRepo()
-		case "0":
-			break menuLoop
-		default:
+
+		sel, err := strconv.Atoi(selStr)
+		if err != nil {
+			continue
 		}
+		if sel == 0 {
+			break menuLoop
+		}
+		if sel <= 0 || sel > len(mainMenu) {
+			fmt.Println("无效选项，请重新输入")
+			continue
+		}
+		mainMenu[sel-1].Action()
 	}
+
 	close(taskChan)
 	destroyCacheBook()
 	wipeBytes(mainPwd)
