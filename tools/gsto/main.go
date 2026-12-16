@@ -1259,7 +1259,7 @@ func doEncrypt() {
 		}
 	}
 
-	printGroups("加密明细", []group{
+	printResultGroups("加密明细", []resultGroup{
 		{"新增", addList},
 		{"更新", updateList},
 		{"跳过", skipList},
@@ -1335,7 +1335,7 @@ func doDecrypt() {
 		}
 	}
 
-	printGroups("解密明细", []group{
+	printResultGroups("解密明细", []resultGroup{
 		{"成功", okList},
 		{"失败", failList},
 	})
@@ -1407,7 +1407,7 @@ func doDelete() {
 		}
 	}
 
-	printGroups("删除明细", []group{
+	printResultGroups("删除明细", []resultGroup{
 		{"成功", okList},
 		{"失败", failList},
 	})
@@ -1589,7 +1589,7 @@ func doSync() {
 		return
 	}
 
-	printGroups("同步拷贝明细", []group{
+	printResultGroups("同步拷贝明细", []resultGroup{
 		{"新增", syncRes.addList},
 		{"更新", syncRes.updateList},
 		{"失败", syncRes.failList},
@@ -1675,7 +1675,7 @@ func doCleanRepo() {
 					delOk = append(delOk, fmt.Sprintf("[成功] %s", fp))
 				}
 			}
-			printGroups("删除结果", []group{
+			printResultGroups("删除结果", []resultGroup{
 				{"成功", delOk},
 				{"失败", delFail},
 			})
@@ -1729,12 +1729,12 @@ func doCleanRepo() {
 	fmt.Println("\n扫描清理完成。")
 }
 
-type group struct {
+type resultGroup struct {
 	title string
 	lines []string
 }
 
-func printGroups(heading string, groups []group) {
+func printResultGroups(heading string, groups []resultGroup) {
 	fmt.Printf("\n==== %s ====\n", heading)
 	first := true
 	for _, g := range groups {
