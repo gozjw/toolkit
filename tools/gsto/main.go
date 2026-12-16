@@ -1816,9 +1816,9 @@ func showTitle() {
 	fmt.Printf("=================================================\n")
 }
 
-type Menu struct {
-	Key    string
-	Action func()
+type menuItem struct {
+	label  string
+	action func()
 }
 
 func showInitPrompt() {
@@ -1934,23 +1934,23 @@ func main() {
 		bookPath = selectedPath
 	}
 
-	mainMenu := []Menu{
-		{Key: "查看文件列表", Action: doList},
-		{Key: "查看目录列表", Action: doListDir},
-		{Key: "添加/更新", Action: doEncrypt},
-		{Key: "解密", Action: doDecrypt},
-		{Key: "删除", Action: doDelete},
-		{Key: "修改密码", Action: doChangePassword},
-		{Key: "重命名密码本", Action: doRenameBook},
-		{Key: "同步到其他仓库", Action: doSync},
-		{Key: "清理仓库", Action: doCleanRepo},
+	mainMenu := []menuItem{
+		{label: "查看文件列表", action: doList},
+		{label: "查看目录列表", action: doListDir},
+		{label: "添加/更新", action: doEncrypt},
+		{label: "解密", action: doDecrypt},
+		{label: "删除", action: doDelete},
+		{label: "修改密码", action: doChangePassword},
+		{label: "重命名密码本", action: doRenameBook},
+		{label: "同步到其他仓库", action: doSync},
+		{label: "清理仓库", action: doCleanRepo},
 	}
 
 	var menuPair []cellItem
 	for i, v := range mainMenu {
 		menuPair = append(menuPair, cellItem{
 			label: strconv.Itoa(i + 1),
-			value: v.Key,
+			value: v.label,
 		})
 	}
 	menuPair = append(menuPair, cellItem{label: "0", value: "退出"})
@@ -1977,7 +1977,7 @@ menuLoop:
 			fmt.Println("无效选项，请重新输入")
 			continue
 		}
-		mainMenu[sel-1].Action()
+		mainMenu[sel-1].action()
 	}
 
 	close(taskChan)
