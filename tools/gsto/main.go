@@ -28,43 +28,33 @@ import (
 )
 
 const (
-	appName      = "gsto"
-	appVersion   = "v1.26.0"
-	fekLen       = 32
-	saltBookLen  = 16
-	nonceBookLen = 12
-	noncePerBlk  = 12
-	tagSize      = 16
-	blockSize    = 1 << 20 // 1 MiB
-	repoFolder   = ".gsto"
-	blockSuffix  = ".ge"
-	bookSuffix   = ".gs"
+	appName     = "gsto"
+	appVersion  = "v1.26.0"
+	repoFolder  = ".gsto"
+	blockSuffix = ".ge"
+	bookSuffix  = ".gs"
+	fekLen      = 32
+	saltLen     = 16
+	nonceLen    = 12 // 密码本，blob都用这个配置
+	gcmTagSize  = 16
+	blockSize   = 1 << 20 // 1 MiB
 )
 
 var (
-	workRoot string
-	repoDir  string
-	repoAbs  string
-	bookPath string
-	blobRoot string
-	mainPwd  []byte
-
-	cacheBook PasswordBook
-
+	workRoot        string
+	repoDir         string
+	repoAbs         string
+	bookPath        string
+	blobRoot        string
+	mainPwd         []byte
+	mainBook        PasswordBook
 	defaultBookName = "book" + bookSuffix
-
-	lineReader = bufio.NewReader(os.Stdin)
-	bufPool    = sync.Pool{
-		New: func() any {
-			return make([]byte, blockSize)
-		},
-	}
-
-	taskChan       chan *Task
-	wg             sync.WaitGroup
-	prog           *TaskProgress
-	workerPoolSize int
-
+	lineReader      = bufio.NewReader(os.Stdin)
+	bufPool         = sync.Pool{New: func() any { return make([]byte, blockSize) }}
+	taskChan        chan *Task
+	taskWG          sync.WaitGroup
+	taskProgress    *TaskProgress
+	workerPoolSize  int
 	skipSystemNames = map[string]bool{
 		// windows
 		"$recycle.bin":              true,
@@ -96,12 +86,10 @@ type Task struct {
 	relPath   string
 	oldBlobID string
 	entry     *BookEntry
-
-	srcBlob string
-	dstBlob string
-
-	Result   *TaskResult
-	progress *TaskProgress
+	srcBlob   string
+	dstBlob   string
+	Result    *TaskResult
+	progress  *TaskProgress
 }
 
 type TaskResult struct {
@@ -142,15 +130,15 @@ func wipeBytes(b []byte) {
 }
 
 func destroyBook(b PasswordBook) {
-	for blobID, ent := range b {
-		wipeBytes(ent.FEK)
+	for blobID, entry := range b {
+		wipeBytes(entry.FEK)
 		delete(b, blobID)
 	}
 }
 
-func destroyCacheBook() {
-	destroyBook(cacheBook)
-	cacheBook = nil
+func destroyMainBook() {
+	destroyBook(mainBook)
+	mainBook = nil
 }
 
 func blobIDToBlobPath(baseDir, blobID string) string {
@@ -174,14 +162,14 @@ func repoPaths(base string) (dir, abs, book, blob string) {
 }
 
 func findBookFile(repoDir string) (list []string, err error) {
-	entries, err := os.ReadDir(repoDir)
+	ents, err := os.ReadDir(repoDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	for _, e := range entries {
+	for _, e := range ents {
 		if e.IsDir() {
 			continue
 		}
@@ -207,21 +195,21 @@ func selectBookFile(repoDir string) (string, error) {
 		return list[0], nil
 	default:
 		fmt.Printf("\n仓库内找到多个 %s 密码本：\n", bookSuffix)
-		for i, p := range list {
-			fmt.Printf("%d. %s\n", i+1, p)
+		for i, filePath := range list {
+			fmt.Printf("%d. %s\n", i+1, filePath)
 		}
-		s, err := readPrompt("\n请输入序号选择：")
+		inp, err := readPrompt("\n请输入序号选择：")
 		if err != nil {
 			return "", err
 		}
-		if s == "" {
+		if inp == "" {
 			return "", errors.New("未选择！")
 		}
-		n, err := strconv.Atoi(s)
-		if err != nil || n < 1 || n > len(list) {
+		sel, err := strconv.Atoi(inp)
+		if err != nil || sel < 1 || sel > len(list) {
 			return "", errors.New("无效序号！")
 		}
-		return list[n-1], nil
+		return list[sel-1], nil
 	}
 }
 
@@ -234,14 +222,14 @@ func hasAnyBook(repoDir string) (bool, error) {
 }
 
 func detectWorkRoot(baseDir string) error {
-	abs, err := filepath.Abs(baseDir)
+	absPath, err := filepath.Abs(baseDir)
 	if err != nil {
 		return err
 	}
-	if err := os.Chdir(abs); err != nil {
+	if err := os.Chdir(absPath); err != nil {
 		return fmt.Errorf("切换工作目录失败: %w", err)
 	}
-	workRoot = abs
+	workRoot = absPath
 	repoDir, repoAbs, _, blobRoot = repoPaths(workRoot)
 	return nil
 }
@@ -323,13 +311,13 @@ func safeJoin(root, rel string) (string, error) {
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 func readNumber(s string, start int) (uint64, int) {
-	var v uint64
-	i := start
-	for i < len(s) && isDigit(s[i]) {
-		v = v*10 + uint64(s[i]-'0')
-		i++
+	var value uint64
+	index := start
+	for index < len(s) && isDigit(s[index]) {
+		value = value*10 + uint64(s[index]-'0')
+		index++
 	}
-	return v, i
+	return value, index
 }
 
 func naturalLess(a, b string) bool {
@@ -370,20 +358,20 @@ func matchAnyPattern(name string, patterns []string) (bool, error) {
 
 func matchBookMultiPattern(book PasswordBook, patterns []string) ([]*BookEntry, error) {
 	start := time.Now()
-	set := make(map[string]struct{})
-	for _, ent := range book {
-		ok, err := matchAnyPattern(ent.RelPath, patterns)
+	pathSet := make(map[string]struct{})
+	for _, entry := range book {
+		ok, err := matchAnyPattern(entry.RelPath, patterns)
 		if err != nil {
 			return nil, err
 		}
 		if ok {
-			set[ent.BlobID] = struct{}{}
+			pathSet[entry.BlobID] = struct{}{}
 		}
 	}
-	res := make([]*BookEntry, 0, len(set))
-	for id := range set {
-		ent := book[id]
-		res = append(res, &ent)
+	res := make([]*BookEntry, 0, len(pathSet))
+	for blobID := range pathSet {
+		entry := book[blobID]
+		res = append(res, &entry)
 	}
 	sort.Slice(res, func(p, q int) bool {
 		return naturalLess(res[p].RelPath, res[q].RelPath)
@@ -394,19 +382,17 @@ func matchBookMultiPattern(book PasswordBook, patterns []string) ([]*BookEntry, 
 
 func scanLocalGlob(patterns []string) ([]string, error) {
 	start := time.Now()
-	set := make(map[string]struct{})
+	pathSet := make(map[string]struct{})
 	err := filepath.Walk(workRoot, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return nil
 		}
-
 		if skipSystemNames[strings.ToLower(filepath.Base(p))] {
 			if info.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-
 		if info.IsDir() {
 			if filepath.Base(p) == repoFolder {
 				return filepath.SkipDir
@@ -423,19 +409,19 @@ func scanLocalGlob(patterns []string) ([]string, error) {
 			return err
 		}
 		if m {
-			set[relSlash] = struct{}{}
+			pathSet[relSlash] = struct{}{}
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	list := make([]string, 0, len(set))
-	for k := range set {
+	list := make([]string, 0, len(pathSet))
+	for k := range pathSet {
 		list = append(list, k)
 	}
-	sort.Slice(list, func(p, q int) bool {
-		return naturalLess(list[p], list[q])
+	sort.Slice(list, func(i, j int) bool {
+		return naturalLess(list[i], list[j])
 	})
 	fmt.Printf("扫描完成，耗时：%v，匹配数量：%d\n", time.Since(start), len(list))
 	return list, nil
@@ -443,8 +429,8 @@ func scanLocalGlob(patterns []string) ([]string, error) {
 
 func printEntryMatchList(list []*BookEntry) {
 	fmt.Println("\n匹配列表：")
-	for i, ent := range list {
-		fmt.Printf("[%d] %s\n", i+1, ent.RelPath)
+	for i, entry := range list {
+		fmt.Printf("[%d] %s\n", i+1, entry.RelPath)
 	}
 }
 
@@ -458,20 +444,20 @@ func parseSelection(input string, maxN int) ([]int, error) {
 		return all, nil
 	}
 	var out []int
-	for p := range strings.SplitSeq(input, ";") {
-		p = strings.TrimSpace(p)
-		if p == "" {
+	for segment := range strings.SplitSeq(input, ";") {
+		segment = strings.TrimSpace(segment)
+		if segment == "" {
 			continue
 		}
-		if strings.Contains(p, "-") {
-			rr := strings.SplitN(p, "-", 2)
+		if strings.Contains(segment, "-") {
+			rr := strings.SplitN(segment, "-", 2)
 			s, err := strconv.Atoi(strings.TrimSpace(rr[0]))
 			if err != nil {
-				return nil, fmt.Errorf("无效范围 %q", p)
+				return nil, fmt.Errorf("无效范围 %q", segment)
 			}
 			e, err := strconv.Atoi(strings.TrimSpace(rr[1]))
 			if err != nil {
-				return nil, fmt.Errorf("无效范围 %q", p)
+				return nil, fmt.Errorf("无效范围 %q", segment)
 			}
 			if s > e {
 				s, e = e, s
@@ -482,9 +468,9 @@ func parseSelection(input string, maxN int) ([]int, error) {
 				}
 			}
 		} else {
-			n, err := strconv.Atoi(strings.TrimSpace(p))
+			n, err := strconv.Atoi(strings.TrimSpace(segment))
 			if err != nil || n < 1 || n > maxN {
-				return nil, fmt.Errorf("无效序号 %q", p)
+				return nil, fmt.Errorf("无效序号 %q", segment)
 			}
 			out = append(out, n)
 		}
@@ -509,7 +495,7 @@ func encryptBook(book PasswordBook, password []byte, outPath string) error {
 	if err != nil {
 		return err
 	}
-	salt := randBytes(saltBookLen)
+	salt := randBytes(saltLen)
 	key := deriveBookKey(password, salt)
 	blk, err := aes.NewCipher(key)
 	if err != nil {
@@ -519,9 +505,8 @@ func encryptBook(book PasswordBook, password []byte, outPath string) error {
 	if err != nil {
 		return err
 	}
-	nonce := randBytes(nonceBookLen)
+	nonce := randBytes(nonceLen)
 	enc := gcm.Seal(nil, nonce, raw, nil)
-
 	f, err := os.Create(outPath)
 	if err != nil {
 		return err
@@ -543,18 +528,16 @@ func decryptBook(password []byte, inPath string) (PasswordBook, error) {
 		return nil, err
 	}
 	defer f.Close()
-
-	head := make([]byte, saltBookLen+nonceBookLen)
+	head := make([]byte, saltLen+nonceLen)
 	if _, err := io.ReadFull(f, head); err != nil {
 		return nil, errors.New("密码本文件无效")
 	}
-	salt := head[:saltBookLen]
-	nonce := head[saltBookLen:]
+	salt := head[:saltLen]
+	nonce := head[saltLen:]
 	body, err := io.ReadAll(f)
 	if err != nil {
 		return nil, err
 	}
-
 	key := deriveBookKey(password, salt)
 	blk, err := aes.NewCipher(key)
 	if err != nil {
@@ -568,14 +551,13 @@ func decryptBook(password []byte, inPath string) (PasswordBook, error) {
 	if err != nil {
 		return nil, errors.New("密码错误或密码本损坏")
 	}
-
 	var book PasswordBook
 	if err := json.Unmarshal(plain, &book); err != nil {
 		return nil, err
 	}
-	for bid, ent := range book {
-		ent.BlobID = bid
-		book[bid] = ent
+	for blobID, entry := range book {
+		entry.BlobID = blobID
+		book[blobID] = entry
 	}
 	return book, nil
 }
@@ -596,8 +578,8 @@ func initRepo(base string, pwd []byte) (PasswordBook, error) {
 	return bk, nil
 }
 
-func saveCacheBook() error {
-	return encryptBook(cacheBook, mainPwd, bookPath)
+func saveMainBook() error {
+	return encryptBook(mainBook, mainPwd, bookPath)
 }
 
 func readPrompt(prompt string) (string, error) {
@@ -654,15 +636,25 @@ func unlockRepoAt(repoRoot string) (PasswordBook, []byte, string, error) {
 }
 
 func findEntryByRelPath(book PasswordBook, relPath string) *BookEntry {
-	for _, ent := range book {
-		if ent.RelPath == relPath {
-			e := ent
-			return &e
+	for _, entry := range book {
+		if entry.RelPath == relPath {
+			copyEntry := entry
+			return &copyEntry
 		}
 	}
 	return nil
 }
 
+// encryptStream 流式AES‑GCM加密
+// 协议格式：
+//
+//	[blockSize]，标记明文分块大小
+//	循环每个数据块:
+//	   [noncePerBlk] nonce:前8字节计数器counter，后4字节填充0
+//	   [ct] gcm.Seal输出：密文 + 末尾16字节GCM tag
+//
+// fek: 文件独立的32字节AES密钥
+// in: 明文输入流；out: 加密blob输出流
 func encryptStream(in io.Reader, out io.Writer, fek []byte) error {
 	blkCipher, err := aes.NewCipher(fek)
 	if err != nil {
@@ -673,32 +665,47 @@ func encryptStream(in io.Reader, out io.Writer, fek []byte) error {
 		return err
 	}
 
+	// 写入头部：4字节大端，记录本文件明文分块大小
 	var hdr [4]byte
 	binary.BigEndian.PutUint32(hdr[:], uint32(blockSize))
 	if _, err := out.Write(hdr[:]); err != nil {
 		return err
 	}
 
-	var counter uint64
-	nonceBuf := make([]byte, 12)
+	var counter uint64                 // 块计数器，每个文件从0开始单调递增
+	nonceBuf := make([]byte, nonceLen) // nonce缓冲区 12字节，make默认全部置0，后4字节天然为0
+
+	// 从缓冲池获取明文缓冲区，整个加密复用同一块；defer保证任意退出路径归还
+	buf := bufPool.Get().([]byte)
+	defer func() {
+		// 擦除明文
+		for i := range buf {
+			buf[i] = 0
+		}
+		bufPool.Put(buf)
+	}()
+
 	for {
-		buf := bufPool.Get().([]byte)
+		// 读取明文，最多读取 blockSize
 		n, err := in.Read(buf)
+
 		if n > 0 {
+			// nonce：写入块计数器counter，后4字节保持0
 			binary.BigEndian.PutUint64(nonceBuf[0:8], counter)
-			copy(nonceBuf[8:12], []byte{0, 0, 0, 0})
+
+			// gcm.Seal 返回 = 密文 + 末尾16字节GCM tag，ct为函数内部新分配切片，不从bufPool取
 			ct := gcm.Seal(nil, nonceBuf, buf[:n], nil)
+
+			// 先写入12字节nonce，再写入密文+tag
 			if _, werr := out.Write(nonceBuf); werr != nil {
-				bufPool.Put(buf)
 				return werr
 			}
 			if _, werr := out.Write(ct); werr != nil {
-				bufPool.Put(buf)
 				return werr
 			}
-			counter++
+			counter++ // 计数器递增
 		}
-		bufPool.Put(buf)
+
 		if err == io.EOF {
 			break
 		}
@@ -709,6 +716,9 @@ func encryptStream(in io.Reader, out io.Writer, fek []byte) error {
 	return nil
 }
 
+// decryptStream 流式AES‑GCM解密，与encryptStream配对
+// in: blob加密流输入；out: 明文输出流
+// fek: 文件独立的32字节AES密钥
 func decryptStream(in io.Reader, out io.Writer, fek []byte) error {
 	blkCipher, err := aes.NewCipher(fek)
 	if err != nil {
@@ -719,23 +729,28 @@ func decryptStream(in io.Reader, out io.Writer, fek []byte) error {
 		return err
 	}
 
+	// 读取4字节头部blockSize，分块大小
 	var hdr [4]byte
 	if _, err := io.ReadFull(in, hdr[:]); err != nil {
 		return errors.New("读取加密头失败")
 	}
-	if binary.BigEndian.Uint32(hdr[:]) != uint32(blockSize) {
-		return errors.New("块大小不匹配")
+	readBlockSize := binary.BigEndian.Uint32(hdr[:])
+	if readBlockSize != uint32(blockSize) {
+		return errors.New("块大小不匹配，文件版本不同或损坏")
 	}
 
 	for {
-		nonce := make([]byte, noncePerBlk)
+		// 读取完整nonce，每个块前置存储nonce
+		nonce := make([]byte, nonceLen)
 		if _, err := io.ReadFull(in, nonce); err != nil {
 			if err == io.EOF {
 				break
 			}
 			return err
 		}
-		ctBuf := make([]byte, blockSize+tagSize)
+
+		// ctBuf: 接收密文+末尾16字节tag
+		ctBuf := make([]byte, blockSize+gcmTagSize)
 		n, err := in.Read(ctBuf)
 		if err != nil && err != io.EOF {
 			return err
@@ -743,10 +758,13 @@ func decryptStream(in io.Reader, out io.Writer, fek []byte) error {
 		if n == 0 {
 			break
 		}
+
+		// gcm.Open: 输入完整【密文+tag】切片，内部自动拆分tag校验
 		plain, err := gcm.Open(nil, nonce, ctBuf[:n], nil)
 		if err != nil {
 			return errors.New("块校验失败，文件损坏或密钥错误")
 		}
+
 		if _, err := out.Write(plain); err != nil {
 			return err
 		}
@@ -758,23 +776,19 @@ func encryptSingleFileStream(relSlash string, oldBlobID string) (BookEntry, erro
 	absPath := filepath.Join(workRoot, filepath.FromSlash(relSlash))
 	statInfo, err := os.Stat(absPath)
 	if err != nil {
-		// 前置校验失败 → 跳过
 		return BookEntry{}, fmt.Errorf("SKIP:%w", err)
 	}
 	if statInfo.IsDir() {
 		return BookEntry{}, fmt.Errorf("SKIP:不是文件")
 	}
-
 	rel, err := workRootRelativeMustUnderRootNotInRepo(absPath)
 	if err != nil {
 		return BookEntry{}, fmt.Errorf("SKIP:%w", err)
 	}
-
 	meta, err := getFileMeta(absPath)
 	if err != nil {
 		return BookEntry{}, fmt.Errorf("SKIP:%w", err)
 	}
-
 	var blobID string
 	if oldBlobID != "" {
 		blobID = oldBlobID
@@ -782,29 +796,24 @@ func encryptSingleFileStream(relSlash string, oldBlobID string) (BookEntry, erro
 		u := uuid.New()
 		blobID = hex.EncodeToString(u[:])
 	}
-
 	fek := randBytes(fekLen)
 	outFull := blobIDToBlobPath(blobRoot, blobID)
 	if err := ensureBlobDirByID(blobRoot, blobID); err != nil {
 		return BookEntry{}, err
 	}
-
 	inF, err := os.Open(absPath)
 	if err != nil {
 		return BookEntry{}, err
 	}
 	defer inF.Close()
-
 	outF, err := os.Create(outFull)
 	if err != nil {
 		return BookEntry{}, err
 	}
 	defer outF.Close()
-
 	if err := encryptStream(inF, outF, fek); err != nil {
 		return BookEntry{}, err
 	}
-
 	return BookEntry{
 		RelPath: rel,
 		BlobID:  blobID,
@@ -820,7 +829,6 @@ func decryptSingleFileStream(outRoot, rel string, entry BookEntry) error {
 		return err
 	}
 	defer encF.Close()
-
 	targetFile, err := safeJoin(outRoot, rel)
 	if err != nil {
 		return err
@@ -828,13 +836,11 @@ func decryptSingleFileStream(outRoot, rel string, entry BookEntry) error {
 	if err := os.MkdirAll(filepath.Dir(targetFile), 0755); err != nil {
 		return err
 	}
-
 	outF, err := os.Create(targetFile)
 	if err != nil {
 		return err
 	}
 	defer outF.Close()
-
 	if err := decryptStream(encF, outF, entry.FEK); err != nil {
 		return err
 	}
@@ -848,59 +854,56 @@ func copyBlob(srcBlob, dstBlob string) error {
 		return err
 	}
 	defer in.Close()
-
 	out, err := os.Create(dstBlob)
 	if err != nil {
 		return err
 	}
 	defer out.Close()
-
 	_, err = io.Copy(out, in)
 	return err
 }
 
 func doTask(task *Task) {
-	defer wg.Done()
-	res := TaskResult{
+	defer taskWG.Done()
+	taskResult := TaskResult{
 		typ:     task.typ,
 		relPath: task.relPath,
 		blobID:  task.oldBlobID,
 	}
 	switch task.typ {
 	case TaskEncrypt:
-		ent, err := encryptSingleFileStream(task.relPath, task.oldBlobID)
+		entry, err := encryptSingleFileStream(task.relPath, task.oldBlobID)
 		if err != nil {
-			res.ok = false
-			res.err = err
+			taskResult.ok = false
+			taskResult.err = err
 		} else {
-			res.ok = true
-			res.newEntry = &ent
+			taskResult.ok = true
+			taskResult.newEntry = &entry
 		}
 	case TaskDecrypt:
 		if err := decryptSingleFileStream(workRoot, task.relPath, *task.entry); err != nil {
-			res.ok = false
-			res.err = err
+			taskResult.ok = false
+			taskResult.err = err
 		} else {
-			res.ok = true
+			taskResult.ok = true
 		}
 	case TaskDelete:
 		if err := os.Remove(blobIDToBlobPath(blobRoot, task.entry.BlobID)); err != nil {
-			res.ok = false
-			res.err = err
+			taskResult.ok = false
+			taskResult.err = err
 		} else {
-			res.ok = true
-			res.blobID = task.entry.BlobID
+			taskResult.ok = true
+			taskResult.blobID = task.entry.BlobID
 		}
 	case TaskCopyBlob:
 		if err := copyBlob(task.srcBlob, task.dstBlob); err != nil {
-			res.ok = false
-			res.err = err
+			taskResult.ok = false
+			taskResult.err = err
 		} else {
-			res.ok = true
+			taskResult.ok = true
 		}
 	}
-	task.Result = &res
-
+	task.Result = &taskResult
 	if task.progress != nil {
 		task.progress.OneDone()
 	}
@@ -968,18 +971,14 @@ func submitTasks(tasks []*Task) []*TaskResult {
 	if total == 0 {
 		return nil
 	}
-
-	prog.Reset(len(tasks))
-	prog.Run()
-
+	taskProgress.Reset(len(tasks))
+	taskProgress.Run()
 	for _, t := range tasks {
-		wg.Add(1)
+		taskWG.Add(1)
 		taskChan <- t
 	}
-
-	wg.Wait()
-	prog.Close()
-
+	taskWG.Wait()
+	taskProgress.Close()
 	results := make([]*TaskResult, 0, total)
 	for _, t := range tasks {
 		if t.Result != nil {
@@ -989,94 +988,86 @@ func submitTasks(tasks []*Task) []*TaskResult {
 	return results
 }
 
-type syncItem struct {
+type syncWorkItem struct {
 	rel    string
 	srcEnt BookEntry
 }
 
 func syncBookToOther(srcBook, dstBook PasswordBook, srcBlobDir, dstBase, dstBookPath string, dstPwd []byte) (SyncResult, error) {
 	_, _, _, dstBlobDir := repoPaths(dstBase)
-
-	var workList []syncItem
+	var syncWorkItemList []syncWorkItem
 	var tasks []*Task
-
-	for _, srcEnt := range srcBook {
-		dstEnt := findEntryByRelPath(dstBook, srcEnt.RelPath)
-		if dstEnt != nil && dstEnt.Meta != nil && srcEnt.Meta != nil && dstEnt.Meta.MTime.Equal(srcEnt.Meta.MTime) {
+	for _, srcEntry := range srcBook {
+		dstEntry := findEntryByRelPath(dstBook, srcEntry.RelPath)
+		if dstEntry != nil && dstEntry.Meta != nil && srcEntry.Meta != nil &&
+			dstEntry.Meta.MTime.Equal(srcEntry.Meta.MTime) {
 			continue
 		}
-		_ = ensureBlobDirByID(dstBlobDir, srcEnt.BlobID)
-		workList = append(workList, syncItem{rel: srcEnt.RelPath, srcEnt: srcEnt})
+		_ = ensureBlobDirByID(dstBlobDir, srcEntry.BlobID)
+		syncWorkItemList = append(syncWorkItemList, syncWorkItem{rel: srcEntry.RelPath, srcEnt: srcEntry})
 		tasks = append(tasks, &Task{
 			typ:      TaskCopyBlob,
-			srcBlob:  blobIDToBlobPath(srcBlobDir, srcEnt.BlobID),
-			dstBlob:  blobIDToBlobPath(dstBlobDir, srcEnt.BlobID),
-			progress: prog,
+			srcBlob:  blobIDToBlobPath(srcBlobDir, srcEntry.BlobID),
+			dstBlob:  blobIDToBlobPath(dstBlobDir, srcEntry.BlobID),
+			progress: taskProgress,
 		})
 	}
-
 	fmt.Printf("正在执行 %d 个同步任务，请勿关闭...\n", len(tasks))
 	results := submitTasks(tasks)
-
 	var addList, updateList, failList []string
-	for idx, r := range results {
-		it := workList[idx]
-		if !r.ok {
-			failList = append(failList, fmt.Sprintf("[失败] %s：%v", it.rel, r.err))
+	for idx, taskResultItem := range results {
+		workItem := syncWorkItemList[idx]
+		if !taskResultItem.ok {
+			failList = append(failList, fmt.Sprintf("[失败] %s：%v", workItem.rel, taskResultItem.err))
 			continue
 		}
-		if dstEnt := findEntryByRelPath(dstBook, it.rel); dstEnt != nil {
-			// 覆盖同路径旧记录（blobID 可能不同，需删除旧 blob）
-			if dstEnt.BlobID != it.srcEnt.BlobID {
-				_ = os.Remove(blobIDToBlobPath(dstBlobDir, dstEnt.BlobID))
-				delete(dstBook, dstEnt.BlobID)
+		if dstEntry := findEntryByRelPath(dstBook, workItem.rel); dstEntry != nil {
+			if dstEntry.BlobID != workItem.srcEnt.BlobID {
+				_ = os.Remove(blobIDToBlobPath(dstBlobDir, dstEntry.BlobID))
+				delete(dstBook, dstEntry.BlobID)
 			}
-			dstBook[it.srcEnt.BlobID] = it.srcEnt
-			updateList = append(updateList, fmt.Sprintf("[更新] %s ok", it.rel))
+			dstBook[workItem.srcEnt.BlobID] = workItem.srcEnt
+			updateList = append(updateList, fmt.Sprintf("[更新] %s ok", workItem.rel))
 		} else {
-			dstBook[it.srcEnt.BlobID] = it.srcEnt
-			addList = append(addList, fmt.Sprintf("[新增] %s ok", it.rel))
+			dstBook[workItem.srcEnt.BlobID] = workItem.srcEnt
+			addList = append(addList, fmt.Sprintf("[新增] %s ok", workItem.rel))
 		}
 	}
-
 	var toRemove []string
-	for _, ent := range dstBook {
-		if findEntryByRelPath(srcBook, ent.RelPath) == nil {
-			toRemove = append(toRemove, ent.RelPath)
+	for _, entry := range dstBook {
+		if findEntryByRelPath(srcBook, entry.RelPath) == nil {
+			toRemove = append(toRemove, entry.RelPath)
 		}
 	}
-
 	if len(toRemove) > 0 {
 		fmt.Printf("\n目标仓库存在 %d 条源仓库没有的记录：\n", len(toRemove))
-		for _, r := range toRemove {
-			fmt.Println(" - " + r)
+		for _, rel := range toRemove {
+			fmt.Println(" - " + rel)
 		}
-		ans, err := readPrompt("是否删除这些条目？(y/n)：")
-		if err == nil && strings.ToLower(ans) == "y" {
+		confirmAnswer, err := readPrompt("是否删除这些条目？(y/n)：")
+		if err == nil && strings.ToLower(confirmAnswer) == "y" {
 			for _, rel := range toRemove {
-				ent := findEntryByRelPath(dstBook, rel)
-				if ent == nil {
+				entry := findEntryByRelPath(dstBook, rel)
+				if entry == nil {
 					continue
 				}
-				_ = os.Remove(blobIDToBlobPath(dstBlobDir, ent.BlobID))
-				delete(dstBook, ent.BlobID)
+				_ = os.Remove(blobIDToBlobPath(dstBlobDir, entry.BlobID))
+				delete(dstBook, entry.BlobID)
 				fmt.Printf("[移除] %s\n", rel)
 			}
 		} else {
 			fmt.Println("跳过删除远端多余条目！")
 		}
 	}
-
 	if err := encryptBook(dstBook, dstPwd, dstBookPath); err != nil {
 		return SyncResult{}, fmt.Errorf("保存目标仓库失败: %w", err)
 	}
-
 	return SyncResult{
 		addList:    addList,
 		updateList: updateList,
 		failList:   failList,
 		toRemove:   toRemove,
-		skipped:    len(srcBook) - len(workList),
+		skipped:    len(srcBook) - len(syncWorkItemList),
 	}, nil
 }
 
@@ -1086,56 +1077,52 @@ type listItem struct {
 }
 
 func doList() {
-	empty := len(cacheBook) == 0
+	empty := len(mainBook) == 0
 	if empty {
 		fmt.Println("仓库暂无数据")
 		return
 	}
-
-	patInput, err := readPrompt("通配符过滤（*;doc/*;*.pdf）：")
+	patternInput, err := readPrompt("通配符过滤（*;doc/*;*.pdf）：")
 	if err != nil {
 		return
 	}
 	var patterns []string
-	patInput = strings.TrimSpace(patInput)
-	if patInput != "" {
-		patterns = splitPatterns(patInput)
+	patternInput = strings.TrimSpace(patternInput)
+	if patternInput != "" {
+		patterns = splitPatterns(patternInput)
 	}
-
 	var list []listItem
 	if len(patterns) == 0 {
-		for _, ent := range cacheBook {
+		for _, entry := range mainBook {
 			mTimeStr := "-"
-			if ent.Meta != nil && !ent.Meta.MTime.IsZero() {
-				mTimeStr = ent.Meta.MTime.Format(time.DateTime)
+			if entry.Meta != nil && !entry.Meta.MTime.IsZero() {
+				mTimeStr = entry.Meta.MTime.Format(time.DateTime)
 			}
 			list = append(list, listItem{
-				rel:   ent.RelPath,
+				rel:   entry.RelPath,
 				mtime: mTimeStr,
 			})
 		}
 	} else {
-		entList, err := matchBookMultiPattern(cacheBook, patterns)
+		entryList, err := matchBookMultiPattern(mainBook, patterns)
 		if err != nil {
 			fmt.Printf("匹配错误：%v\n", err)
 			return
 		}
-		for _, ent := range entList {
+		for _, entry := range entryList {
 			mTimeStr := "-"
-			if ent.Meta != nil && !ent.Meta.MTime.IsZero() {
-				mTimeStr = ent.Meta.MTime.Format(time.DateTime)
+			if entry.Meta != nil && !entry.Meta.MTime.IsZero() {
+				mTimeStr = entry.Meta.MTime.Format(time.DateTime)
 			}
 			list = append(list, listItem{
-				rel:   ent.RelPath,
+				rel:   entry.RelPath,
 				mtime: mTimeStr,
 			})
 		}
 	}
-
 	sort.Slice(list, func(i, j int) bool {
 		return naturalLess(list[i].rel, list[j].rel)
 	})
-
 	fmt.Printf("\n==== 文件列表，共 %d 条记录 ====\n", len(list))
 	for i, item := range list {
 		fmt.Printf("[%d] [%s] %s\n", i+1, item.mtime, item.rel)
@@ -1144,29 +1131,25 @@ func doList() {
 }
 
 func doListDir() {
-	if len(cacheBook) == 0 {
+	if len(mainBook) == 0 {
 		fmt.Println("仓库暂无数据")
 		return
 	}
-
-	set := make(map[string]struct{})
-	for _, ent := range cacheBook {
-		dir := filepath.Dir(ent.RelPath)
+	pathSet := make(map[string]struct{})
+	for _, entry := range mainBook {
+		dir := filepath.Dir(entry.RelPath)
 		if dir == "." {
 			continue
 		}
-		set[dir] = struct{}{}
+		pathSet[dir] = struct{}{}
 	}
-
-	dirs := make([]string, 0, len(set))
-	for d := range set {
+	dirs := make([]string, 0, len(pathSet))
+	for d := range pathSet {
 		dirs = append(dirs, d)
 	}
-
 	sort.Slice(dirs, func(i, j int) bool {
 		return naturalLess(dirs[i], dirs[j])
 	})
-
 	fmt.Printf("\n==== 目录列表，共 %d 个目录 ====\n", len(dirs))
 	for i, d := range dirs {
 		fmt.Printf("[%d] %s\n", i+1, d)
@@ -1174,15 +1157,14 @@ func doListDir() {
 }
 
 func doEncrypt() {
-	patInput, err := readPrompt("通配符过滤（cs/*;*.txt）：")
-	if err != nil || patInput == "" {
+	patternInput, err := readPrompt("通配符过滤（cs/*;*.txt）：")
+	if err != nil || patternInput == "" {
 		return
 	}
-	patterns := splitPatterns(patInput)
+	patterns := splitPatterns(patternInput)
 	if len(patterns) == 0 {
 		return
 	}
-
 	list, err := scanLocalGlob(patterns)
 	if err != nil {
 		fmt.Printf("扫描错误：%v\n", err)
@@ -1192,110 +1174,99 @@ func doEncrypt() {
 		fmt.Println("没有匹配本地文件")
 		return
 	}
-
-	var addCnt, updateCnt int
+	var addCount, updateCount int
 	fmt.Println("\n匹配列表：")
 	for i, rel := range list {
-		ent := findEntryByRelPath(cacheBook, rel)
-		if ent == nil {
-			addCnt++
+		oldEntry := findEntryByRelPath(mainBook, rel)
+		if oldEntry == nil {
+			addCount++
 			fmt.Printf("[%d][新增] %s\n", i+1, rel)
 		} else {
-			updateCnt++
+			updateCount++
 			fmt.Printf("[%d][更新] %s\n", i+1, rel)
 		}
 	}
-
-	fmt.Printf("\n[匹配统计] 新增：%d 更新：%d\n\n", addCnt, updateCnt)
-
-	selInput, err := readPrompt("选择序号（all / 1;3;5-7）：")
-	if err != nil || selInput == "" {
+	fmt.Printf("\n[匹配统计] 新增：%d 更新：%d\n\n", addCount, updateCount)
+	selectionInput, err := readPrompt("选择序号（all / 1;3;5-7）：")
+	if err != nil || selectionInput == "" {
 		return
 	}
-	sel, err := parseSelection(selInput, len(list))
+	sel, err := parseSelection(selectionInput, len(list))
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
-
-	procStart := time.Now()
+	procStartTime := time.Now()
 	tasks := make([]*Task, 0, len(sel))
 	for _, idx := range sel {
 		relSlash := list[idx-1]
 		oldBlobID := ""
-		if ent := findEntryByRelPath(cacheBook, relSlash); ent != nil {
-			oldBlobID = ent.BlobID
+		if oldEntry := findEntryByRelPath(mainBook, relSlash); oldEntry != nil {
+			oldBlobID = oldEntry.BlobID
 		}
 		tasks = append(tasks, &Task{
 			typ:       TaskEncrypt,
 			relPath:   relSlash,
 			oldBlobID: oldBlobID,
-			progress:  prog,
+			progress:  taskProgress,
 		})
 	}
-
 	fmt.Printf("正在执行 %d 个加密任务，请勿关闭...\n", len(tasks))
 	results := submitTasks(tasks)
-
 	var addList, updateList, skipList, failList []string
-	for _, r := range results {
-		if !r.ok {
-			errMsg := r.err.Error()
+	for _, taskResultItem := range results {
+		if !taskResultItem.ok {
+			errMsg := taskResultItem.err.Error()
 			if after, ok := strings.CutPrefix(errMsg, "SKIP:"); ok {
-				skipList = append(skipList, fmt.Sprintf("[跳过] %s：%s", r.relPath, after))
+				skipList = append(skipList, fmt.Sprintf("[跳过] %s：%s", taskResultItem.relPath, after))
 			} else {
-				failList = append(failList, fmt.Sprintf("[失败] %s：%v", r.relPath, r.err))
+				failList = append(failList, fmt.Sprintf("[失败] %s：%v", taskResultItem.relPath, taskResultItem.err))
 			}
 			continue
 		}
-		newEnt := r.newEntry
-		oldEnt := findEntryByRelPath(cacheBook, newEnt.RelPath)
-		if oldEnt != nil && oldEnt.BlobID != newEnt.BlobID {
-			// oldEnt只是副本，不能用oldEnt.FEK wipe！
-			origOld := cacheBook[oldEnt.BlobID]
-			wipeBytes(origOld.FEK)
-			delete(cacheBook, oldEnt.BlobID)
+		newEntry := taskResultItem.newEntry
+		oldEntry := findEntryByRelPath(mainBook, newEntry.RelPath)
+		if oldEntry != nil && oldEntry.BlobID != newEntry.BlobID {
+			origOldCacheEntry := mainBook[oldEntry.BlobID]
+			wipeBytes(origOldCacheEntry.FEK)
+			delete(mainBook, oldEntry.BlobID)
 		}
-		cacheBook[newEnt.BlobID] = *newEnt
-		if oldEnt != nil {
-			updateList = append(updateList, fmt.Sprintf("[更新] %s ok", newEnt.RelPath))
+		mainBook[newEntry.BlobID] = *newEntry
+		if oldEntry != nil {
+			updateList = append(updateList, fmt.Sprintf("[更新] %s ok", newEntry.RelPath))
 		} else {
-			addList = append(addList, fmt.Sprintf("[新增] %s ok", newEnt.RelPath))
+			addList = append(addList, fmt.Sprintf("[新增] %s ok", newEntry.RelPath))
 		}
 	}
-
 	printResultGroups("加密明细", []resultGroup{
 		{"新增", addList},
 		{"更新", updateList},
 		{"跳过", skipList},
 		{"失败", failList},
 	})
-
-	if err := saveCacheBook(); err != nil {
+	if err := saveMainBook(); err != nil {
 		fmt.Printf("\n保存仓库失败：%v\n", err)
 		return
 	}
 	fmt.Printf("\n处理完成，耗时：%v\n新增：%d 更新：%d 跳过：%d 失败：%d\n",
-		time.Since(procStart), len(addList), len(updateList), len(skipList), len(failList))
+		time.Since(procStartTime), len(addList), len(updateList), len(skipList), len(failList))
 }
 
 func doDecrypt() {
-	empty := len(cacheBook) == 0
+	empty := len(mainBook) == 0
 	if empty {
 		fmt.Println("仓库暂无数据")
 		return
 	}
-
-	patInput, err := readPrompt("通配符过滤（cs/*;*.txt）：")
-	if err != nil || patInput == "" {
+	patternInput, err := readPrompt("通配符过滤（cs/*;*.txt）：")
+	if err != nil || patternInput == "" {
 		return
 	}
-	patterns := splitPatterns(patInput)
+	patterns := splitPatterns(patternInput)
 	if len(patterns) == 0 {
 		return
 	}
-
-	list, err := matchBookMultiPattern(cacheBook, patterns)
+	list, err := matchBookMultiPattern(mainBook, patterns)
 	if err != nil {
 		fmt.Printf("匹配错误：%v\n", err)
 		return
@@ -1305,66 +1276,59 @@ func doDecrypt() {
 		return
 	}
 	printEntryMatchList(list)
-
-	selInput, err := readPrompt("\n选择序号（all / 1;3;5-7）：")
-	if err != nil || selInput == "" {
+	selectionInput, err := readPrompt("\n选择序号（all / 1;3;5-7）：")
+	if err != nil || selectionInput == "" {
 		return
 	}
-	sel, err := parseSelection(selInput, len(list))
+	sel, err := parseSelection(selectionInput, len(list))
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
-
-	procStart := time.Now()
+	procStartTime := time.Now()
 	tasks := make([]*Task, 0, len(sel))
 	for _, idx := range sel {
-		ent := list[idx-1]
+		entry := list[idx-1]
 		tasks = append(tasks, &Task{
 			typ:      TaskDecrypt,
-			relPath:  ent.RelPath,
-			entry:    ent,
-			progress: prog,
+			relPath:  entry.RelPath,
+			entry:    entry,
+			progress: taskProgress,
 		})
 	}
-
 	fmt.Printf("正在执行 %d 个解密任务，请勿关闭...\n", len(tasks))
 	results := submitTasks(tasks)
-
 	var okList, failList []string
-	for _, r := range results {
-		if !r.ok {
-			failList = append(failList, fmt.Sprintf("[失败] %s：%v", r.relPath, r.err))
+	for _, taskResultItem := range results {
+		if !taskResultItem.ok {
+			failList = append(failList, fmt.Sprintf("[失败] %s：%v", taskResultItem.relPath, taskResultItem.err))
 		} else {
-			okList = append(okList, fmt.Sprintf("[还原] %s ok", r.relPath))
+			okList = append(okList, fmt.Sprintf("[还原] %s ok", taskResultItem.relPath))
 		}
 	}
-
 	printResultGroups("解密明细", []resultGroup{
 		{"成功", okList},
 		{"失败", failList},
 	})
 	fmt.Printf("\n解密完成，耗时：%v\n还原：%d 失败：%d\n",
-		time.Since(procStart), len(okList), len(failList))
+		time.Since(procStartTime), len(okList), len(failList))
 }
 
 func doDelete() {
-	empty := len(cacheBook) == 0
+	empty := len(mainBook) == 0
 	if empty {
 		fmt.Println("仓库暂无数据")
 		return
 	}
-
-	patInput, err := readPrompt("通配符过滤（cs/*;*.txt）：")
-	if err != nil || patInput == "" {
+	patternInput, err := readPrompt("通配符过滤（cs/*;*.txt）：")
+	if err != nil || patternInput == "" {
 		return
 	}
-	patterns := splitPatterns(patInput)
+	patterns := splitPatterns(patternInput)
 	if len(patterns) == 0 {
 		return
 	}
-
-	list, err := matchBookMultiPattern(cacheBook, patterns)
+	list, err := matchBookMultiPattern(mainBook, patterns)
 	if err != nil {
 		fmt.Printf("匹配错误：%v\n", err)
 		return
@@ -1374,56 +1338,50 @@ func doDelete() {
 		return
 	}
 	printEntryMatchList(list)
-
-	selInput, err := readPrompt("\n选择序号（all / 1;3;5-7）：")
-	if err != nil || selInput == "" {
+	selectionInput, err := readPrompt("\n选择序号（all / 1;3;5-7）：")
+	if err != nil || selectionInput == "" {
 		return
 	}
-	sel, err := parseSelection(selInput, len(list))
+	sel, err := parseSelection(selectionInput, len(list))
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
-
-	procStart := time.Now()
+	procStartTime := time.Now()
 	tasks := make([]*Task, 0, len(sel))
 	for _, idx := range sel {
-		ent := list[idx-1]
+		entry := list[idx-1]
 		tasks = append(tasks, &Task{
 			typ:      TaskDelete,
-			relPath:  ent.RelPath,
-			entry:    ent,
-			progress: prog,
+			relPath:  entry.RelPath,
+			entry:    entry,
+			progress: taskProgress,
 		})
 	}
-
 	fmt.Printf("正在执行 %d 个删除任务，请勿关闭...\n", len(tasks))
 	results := submitTasks(tasks)
-
 	var okList, failList []string
-	for _, r := range results {
-		if r.ok {
-			if ent, has := cacheBook[r.blobID]; has {
-				wipeBytes(ent.FEK)
-				delete(cacheBook, r.blobID)
+	for _, taskResultItem := range results {
+		if taskResultItem.ok {
+			if entry, has := mainBook[taskResultItem.blobID]; has {
+				wipeBytes(entry.FEK)
+				delete(mainBook, taskResultItem.blobID)
 			}
-			okList = append(okList, fmt.Sprintf("[删除] %s ok", r.relPath))
+			okList = append(okList, fmt.Sprintf("[删除] %s ok", taskResultItem.relPath))
 		} else {
-			failList = append(failList, fmt.Sprintf("[失败] %s：%v", r.relPath, r.err))
+			failList = append(failList, fmt.Sprintf("[失败] %s：%v", taskResultItem.relPath, taskResultItem.err))
 		}
 	}
-
 	printResultGroups("删除明细", []resultGroup{
 		{"成功", okList},
 		{"失败", failList},
 	})
-
-	if err := saveCacheBook(); err != nil {
+	if err := saveMainBook(); err != nil {
 		fmt.Printf("\n保存仓库失败：%v\n", err)
 		return
 	}
 	fmt.Printf("\n删除完成，耗时：%v\n，删除：%d 失败：%d\n",
-		time.Since(procStart), len(okList), len(failList))
+		time.Since(procStartTime), len(okList), len(failList))
 }
 
 func doChangePassword() {
@@ -1437,7 +1395,6 @@ func doChangePassword() {
 		fmt.Println("旧密码错误：", err)
 		return
 	}
-
 	newPwd, err := readNewPassword()
 	if err != nil {
 		fmt.Println(err)
@@ -1450,10 +1407,8 @@ func doChangePassword() {
 		destroyBook(tmpBook)
 		return
 	}
-
-	destroyBook(cacheBook)
-	cacheBook = tmpBook
-
+	destroyBook(mainBook)
+	mainBook = tmpBook
 	wipeBytes(mainPwd)
 	mainPwd = newPwd
 	fmt.Println("\n修改密码成功。")
@@ -1464,10 +1419,8 @@ func doRenameBook() {
 		fmt.Println("未打开仓库，无法修改密码本名称。")
 		return
 	}
-
 	bookDir := filepath.Dir(bookPath)
 	oldBase := filepath.Base(bookPath)
-
 	input, err := readPrompt("请输入新文件名：")
 	if err != nil {
 		fmt.Println("操作取消")
@@ -1478,30 +1431,24 @@ func doRenameBook() {
 		fmt.Println("未输入，不修改。")
 		return
 	}
-
 	ext := filepath.Ext(newInput)
 	if strings.ToLower(ext) != bookSuffix {
 		newInput = strings.TrimSuffix(newInput, ext) + bookSuffix
 	}
-
 	if newInput == oldBase {
 		fmt.Println("新旧文件名相同，无需修改。")
 		return
 	}
-
 	newBookPath := filepath.Join(bookDir, newInput)
-
 	if _, err := os.Stat(newBookPath); err == nil {
 		fmt.Printf("错误：目标文件 %s 已经存在，禁止覆盖。\n", newInput)
 		return
 	}
-
 	err = os.Rename(bookPath, newBookPath)
 	if err != nil {
 		fmt.Printf("重命名失败: %v\n", err)
 		return
 	}
-
 	bookPath = newBookPath
 	fmt.Println("重命名成功。")
 }
@@ -1511,7 +1458,6 @@ func doSync() {
 	if err != nil || targetDir == "" {
 		return
 	}
-
 	absBase, err := filepath.Abs(targetDir)
 	if err != nil {
 		fmt.Printf("\n解析目录失败：%v\n", err)
@@ -1523,14 +1469,12 @@ func doSync() {
 		fmt.Printf("\n扫描目标目录失败：%v\n", err)
 		return
 	}
-
 	var dstBook PasswordBook
 	var dstPwd []byte
 	var dstBookPath string
-
 	if !hasBook {
-		ans, err := readPrompt("目标目录无仓库，是否创建？(y/n)：")
-		if err != nil || strings.ToLower(ans) != "y" {
+		confirmAnswer, err := readPrompt("目标目录无仓库，是否创建？(y/n)：")
+		if err != nil || strings.ToLower(confirmAnswer) != "y" {
 			fmt.Println("取消同步")
 			return
 		}
@@ -1557,28 +1501,25 @@ func doSync() {
 		dstPwd = p
 		dstBookPath = selectedBookPath
 	}
-
-	var workList []syncItem
-	for _, srcEnt := range cacheBook {
-		dstEnt := findEntryByRelPath(dstBook, srcEnt.RelPath)
-		if dstEnt != nil && dstEnt.Meta != nil && srcEnt.Meta != nil &&
-			dstEnt.Meta.MTime.Equal(srcEnt.Meta.MTime) {
+	var syncWorkItemList []syncWorkItem
+	for _, srcEntry := range mainBook {
+		dstEntry := findEntryByRelPath(dstBook, srcEntry.RelPath)
+		if dstEntry != nil && dstEntry.Meta != nil && srcEntry.Meta != nil &&
+			dstEntry.Meta.MTime.Equal(srcEntry.Meta.MTime) {
 			continue
 		}
-		workList = append(workList, syncItem{rel: srcEnt.RelPath, srcEnt: srcEnt})
+		syncWorkItemList = append(syncWorkItemList, syncWorkItem{rel: srcEntry.RelPath, srcEnt: srcEntry})
 	}
-
-	skippedCnt := len(cacheBook) - len(workList)
+	skippedCnt := len(mainBook) - len(syncWorkItemList)
 	fmt.Printf("\n==== 预检查结果 ====\n")
-	fmt.Printf("待同步数量：%d\n", len(workList))
+	fmt.Printf("待同步数量：%d\n", len(syncWorkItemList))
 	fmt.Printf("跳过数量：%d\n\n", skippedCnt)
-	if len(workList) == 0 {
+	if len(syncWorkItemList) == 0 {
 		fmt.Println("没有需要同步的文件。")
 		wipeBytes(dstPwd)
 		destroyBook(dstBook)
 		return
 	}
-
 	confirm, err := readPrompt("确认同步？(y/n)：")
 	if err != nil || strings.ToLower(confirm) != "y" {
 		fmt.Println("已取消同步。")
@@ -1586,23 +1527,21 @@ func doSync() {
 		destroyBook(dstBook)
 		return
 	}
-
-	procStart := time.Now()
-	syncRes, err := syncBookToOther(cacheBook, dstBook, blobRoot, targetDir, dstBookPath, dstPwd)
+	procStartTime := time.Now()
+	syncRes, err := syncBookToOther(mainBook, dstBook, blobRoot, targetDir, dstBookPath, dstPwd)
 	wipeBytes(dstPwd)
 	destroyBook(dstBook)
 	if err != nil {
 		fmt.Printf("\n同步异常：%v\n", err)
 		return
 	}
-
 	printResultGroups("同步拷贝明细", []resultGroup{
 		{"新增", syncRes.addList},
 		{"更新", syncRes.updateList},
 		{"失败", syncRes.failList},
 	})
 	fmt.Printf("\n同步完成，耗时：%v\n新增：%d 更新：%d 跳过：%d 失败：%d 待移除：%d\n",
-		time.Since(procStart), len(syncRes.addList), len(syncRes.updateList),
+		time.Since(procStartTime), len(syncRes.addList), len(syncRes.updateList),
 		syncRes.skipped, len(syncRes.failList), len(syncRes.toRemove))
 }
 
@@ -1617,33 +1556,31 @@ func doCleanRepo() {
 		return
 	}
 	_, _, _, blobDir := repoPaths(workRoot)
-
 	validBlobInBook := make(map[string]bool)
-	for bid := range cacheBook {
-		validBlobInBook[bid] = true
+	for blobID := range mainBook {
+		validBlobInBook[blobID] = true
 	}
-
 	existBlobOnDisk := make(map[string]string)
-	subDirs, err := os.ReadDir(blobDir)
+	subDirEntries, err := os.ReadDir(blobDir)
 	if err != nil {
 		fmt.Printf("读取blob目录失败: %v\n", err)
 		return
 	}
-	for _, sub := range subDirs {
-		if !sub.IsDir() {
+	for _, subDirEntry := range subDirEntries {
+		if !subDirEntry.IsDir() {
 			continue
 		}
-		subDirPath := filepath.Join(blobDir, sub.Name())
-		entries, err := os.ReadDir(subDirPath)
-		if err != nil {
-			fmt.Printf("读取子目录 %s 失败: %v\n", subDirPath, err)
+		subDirPath := filepath.Join(blobDir, subDirEntry.Name())
+		innerDirEntries, errInner := os.ReadDir(subDirPath)
+		if errInner != nil {
+			fmt.Printf("读取子目录 %s 失败: %v\n", subDirPath, errInner)
 			continue
 		}
-		for _, e := range entries {
-			if e.IsDir() {
+		for _, dirEntry := range innerDirEntries {
+			if dirEntry.IsDir() {
 				continue
 			}
-			fName := e.Name()
+			fName := dirEntry.Name()
 			if filepath.Ext(fName) != blockSuffix {
 				continue
 			}
@@ -1651,21 +1588,18 @@ func doCleanRepo() {
 			existBlobOnDisk[bid] = filepath.Join(subDirPath, fName)
 		}
 	}
-
 	var orphanDiskFiles []string
 	var orphanRecords []orphanRec
-	for bid, fp := range existBlobOnDisk {
+	for bid, filePath := range existBlobOnDisk {
 		if !validBlobInBook[bid] {
-			orphanDiskFiles = append(orphanDiskFiles, fp)
+			orphanDiskFiles = append(orphanDiskFiles, filePath)
 		}
 	}
-
-	for bid, ent := range cacheBook {
+	for bid, entry := range mainBook {
 		if _, ok := existBlobOnDisk[bid]; !ok {
-			orphanRecords = append(orphanRecords, orphanRec{bid: bid, relPath: ent.RelPath})
+			orphanRecords = append(orphanRecords, orphanRec{bid: bid, relPath: entry.RelPath})
 		}
 	}
-
 	if len(orphanDiskFiles) > 0 {
 		fmt.Println("\n==== 孤儿文件（文件存在，密码本无记录） ====")
 		for i, fp := range orphanDiskFiles {
@@ -1690,7 +1624,6 @@ func doCleanRepo() {
 	} else {
 		fmt.Println("\n未发现孤儿文件。")
 	}
-
 	if len(orphanRecords) > 0 {
 		fmt.Println("\n==== 孤儿记录（密码本存在，文件丢失）====\n", len(orphanRecords))
 		for i, it := range orphanRecords {
@@ -1700,16 +1633,15 @@ func doCleanRepo() {
 		if err == nil && strings.ToLower(strings.TrimSpace(ans)) == "y" {
 			var recOk int
 			for _, it := range orphanRecords {
-				ent, has := cacheBook[it.bid]
+				entry, has := mainBook[it.bid]
 				if has {
-					wipeBytes(ent.FEK)
-					delete(cacheBook, it.bid)
+					wipeBytes(entry.FEK)
+					delete(mainBook, it.bid)
 					recOk++
 				}
 			}
-
 			if recOk > 0 {
-				if err := saveCacheBook(); err != nil {
+				if err := saveMainBook(); err != nil {
 					fmt.Printf("\n保存密码本失败: %v\n", err)
 				}
 			}
@@ -1717,22 +1649,20 @@ func doCleanRepo() {
 	} else {
 		fmt.Println("未发现孤儿记录。")
 	}
-
-	afterSubDirs, _ := os.ReadDir(blobDir)
-	for _, sub := range afterSubDirs {
-		if !sub.IsDir() {
+	subEnts, _ := os.ReadDir(blobDir)
+	for _, subEnt := range subEnts {
+		if !subEnt.IsDir() {
 			continue
 		}
-		subDirPath := filepath.Join(blobDir, sub.Name())
-		inner, errInner := os.ReadDir(subDirPath)
+		subDir := filepath.Join(blobDir, subEnt.Name())
+		innerEnt, errInner := os.ReadDir(subDir)
 		if errInner != nil {
 			continue
 		}
-		if len(inner) == 0 {
-			os.Remove(subDirPath)
+		if len(innerEnt) == 0 {
+			_ = os.Remove(subDir)
 		}
 	}
-
 	fmt.Println("\n扫描清理完成。")
 }
 
@@ -1761,8 +1691,8 @@ func printResultGroups(heading string, groups []resultGroup) {
 
 func splitPatterns(input string) []string {
 	var out []string
-	for s := range strings.SplitSeq(input, ";") {
-		if ts := strings.TrimSpace(s); ts != "" {
+	for segment := range strings.SplitSeq(input, ";") {
+		if ts := strings.TrimSpace(segment); ts != "" {
 			out = append(out, ts)
 		}
 	}
@@ -1791,7 +1721,6 @@ func showOnCell(items []cellItem, kSpace, cSpace string) {
 	maxLblLeft := 0
 	maxCelllRight := 0
 	maxLb2Left := 0
-
 	for i, p := range items {
 		lw := calcDisplayWidth(p.label)
 		if i%2 == 0 {
@@ -1808,13 +1737,11 @@ func showOnCell(items []cellItem, kSpace, cSpace string) {
 			}
 		}
 	}
-
 	for i := 0; i < len(items); i += 2 {
 		p0 := items[i]
 		pad0 := maxLblLeft - calcDisplayWidth(p0.label)
 		cell0 := maxCelllRight - calcDisplayWidth(p0.value)
 		line := strings.Repeat(" ", pad0) + p0.label + kSpace + p0.value + strings.Repeat(" ", cell0)
-
 		if i+1 < len(items) {
 			p1 := items[i+1]
 			pad1 := maxLb2Left - calcDisplayWidth(p1.label)
@@ -1828,22 +1755,18 @@ func showTitle() {
 	var items []cellItem
 	items = append(items, cellItem{"工作目录", workRoot})
 	items = append(items, cellItem{"并发数", strconv.Itoa(workerPoolSize)})
-	items = append(items, cellItem{"记录总数", strconv.Itoa(len(cacheBook))})
+	items = append(items, cellItem{"记录总数", strconv.Itoa(len(mainBook))})
 	if bookPath != "" {
 		items = append(items, cellItem{"密码本", filepath.Base(bookPath)})
 	}
-
 	const lineTotalLen = 50
 	appInfo := fmt.Sprintf(" %s %s ", appName, appVersion)
 	infoW := calcDisplayWidth(appInfo)
 	remain := lineTotalLen - infoW
-
 	left := 10
 	right := remain - left
-
 	headerLine := strings.Repeat("=", left) + appInfo + strings.Repeat("=", right)
 	fmt.Printf("\n%s\n", headerLine)
-
 	showOnCell(items, "：", "    ")
 	fmt.Printf("%s\n", strings.Repeat("=", lineTotalLen))
 }
@@ -1872,7 +1795,6 @@ func main() {
 		base := strings.ToLower(filepath.Base(exePath))
 		skipSystemNames[base] = true
 	}
-
 	var targetWorkDir string
 	switch len(os.Args) {
 	case 1:
@@ -1902,25 +1824,21 @@ func main() {
 		printHelp()
 		return
 	}
-
 	if err := detectWorkRoot(targetWorkDir); err != nil {
 		fmt.Println("初始化工作目录失败：", err)
 		return
 	}
-
 	workerPoolSize = max(runtime.NumCPU()*2, 2)
-	prog = &TaskProgress{}
+	taskProgress = &TaskProgress{}
 	taskChan = make(chan *Task, 100)
 	for i := 0; i < workerPoolSize; i++ {
 		go workerLoop()
 	}
-
 	hasBook, err := hasAnyBook(repoDir)
 	if err != nil {
 		fmt.Println("扫描仓库失败：", err)
 		return
 	}
-
 	if !hasBook {
 		showInitPrompt()
 		ans, err := readPrompt("")
@@ -1947,9 +1865,9 @@ func main() {
 			return
 		}
 		mainPwd = p
-		cacheBook = book
+		mainBook = book
 		bookPath = filepath.Join(repoDir, defaultBookName)
-		if err := saveCacheBook(); err != nil {
+		if err := saveMainBook(); err != nil {
 			fmt.Println("保存失败：", err)
 			return
 		}
@@ -1961,11 +1879,10 @@ func main() {
 			fmt.Println("解锁失败：", err)
 			return
 		}
-		cacheBook = b
+		mainBook = b
 		mainPwd = p
 		bookPath = selectedPath
 	}
-
 	mainMenu := []menuItem{
 		{label: "查看文件列表", action: doList},
 		{label: "查看目录列表", action: doListDir},
@@ -1977,7 +1894,6 @@ func main() {
 		{label: "同步到其他仓库", action: doSync},
 		{label: "清理仓库", action: doCleanRepo},
 	}
-
 	var menuPair []cellItem
 	for i, v := range mainMenu {
 		menuPair = append(menuPair, cellItem{
@@ -1986,18 +1902,15 @@ func main() {
 		})
 	}
 	menuPair = append(menuPair, cellItem{label: "0", value: "退出"})
-
 menuLoop:
 	for {
 		showTitle()
 		showOnCell(menuPair, ". ", "    ")
-
 		fmt.Print("请选择：")
 		selStr, err := readPrompt("")
 		if err != nil {
 			break
 		}
-
 		sel, err := strconv.Atoi(selStr)
 		if err != nil {
 			continue
@@ -2013,7 +1926,7 @@ menuLoop:
 	}
 
 	close(taskChan)
-	destroyCacheBook()
+	destroyMainBook()
 	wipeBytes(mainPwd)
 	mainPwd = nil
 	fmt.Printf("\n退出 %s\n", appName)
