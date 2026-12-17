@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -19,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -39,23 +42,25 @@ const (
 	nonceLen    = 12 // 密码本，blob都用这个配置
 	gcmTagSize  = 16
 	blockSize   = 1 << 20 // 1 MiB
+
 )
 
 var (
-	workDir         string
-	repoDir         string
-	blobDir         string
-	bookPath        string
-	mainPwd         []byte
-	mainBook        PasswordBook
-	defaultBookName = "book" + bookSuffix
-	lineReader      = bufio.NewReader(os.Stdin)
-	bufPool         = sync.Pool{New: func() any { return make([]byte, blockSize) }}
-	taskChan        chan *Task
-	taskWG          sync.WaitGroup
-	taskProgress    *TaskProgress
-	workerPoolSize  int
-	skipSystemNames = map[string]bool{
+	workDir          string
+	repoDir          string
+	blobDir          string
+	bookPath         string
+	mainPwd          []byte
+	mainBook         PasswordBook
+	defaultBookName  = "book" + bookSuffix
+	lineReader       = bufio.NewReader(os.Stdin)
+	bufPool          = sync.Pool{New: func() any { return make([]byte, blockSize) }}
+	taskChan         chan *Task
+	taskWG           sync.WaitGroup
+	taskProgress     *TaskProgress
+	workerPoolSize   int
+	wipeFreeTempName = ".gsto_wipe_free_tmp"
+	skipSystemNames  = map[string]bool{
 		// windows
 		"$recycle.bin":              true,
 		"system volume information": true,
@@ -122,6 +127,124 @@ type BookEntry struct {
 }
 
 type PasswordBook map[string]BookEntry
+
+func getDiskFree(dir string) (freeBytes uint64, totalBytes uint64, err error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return 0, 0, err
+	}
+	vol := filepath.VolumeName(abs)
+	var free, total uint64
+	err = windows.GetDiskFreeSpaceEx(windows.StringToUTF16Ptr(vol), &free, &total, nil)
+	return free, total, err
+}
+
+func wipeFree(targetDir string) error {
+	free, total, err := getDiskFree(targetDir)
+	if err != nil {
+		return fmt.Errorf("获取磁盘信息失败: %w", err)
+	}
+	vol := filepath.VolumeName(targetDir)
+
+	fmt.Printf("\n目标卷：%s\n空闲：%.2f GB / 总容量 %.2f GB\n",
+		vol, float64(free)/1024/1024/1024, float64(total)/1024/1024/1024)
+	fmt.Println("\n警告：填充空闲空间，磁盘会临时占满；\nSSD 仅覆盖文件系统可见 LBA，不是安全擦除。\n")
+	confirmAnswer, err := readPrompt("确认擦除？(y/n)：")
+	if err != nil || strings.ToLower(confirmAnswer) != "y" {
+		fmt.Println("操作已取消")
+		return nil
+	}
+
+	tmpPath := filepath.Join(vol, wipeFreeTempName)
+	f, err := os.Create(tmpPath)
+	if err != nil {
+		return fmt.Errorf("创建临时填充文件失败: %w", err)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	clean := func() {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		fmt.Println("\n临时文件已自动清理")
+	}
+	defer clean()
+
+	const blockSize = 1 << 24 //16 MiB
+	buf := make([]byte, blockSize)
+	var written uint64
+
+	for {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("用户中断")
+		default:
+		}
+
+		n, err := f.Write(buf)
+		if err != nil {
+			var sysErr syscall.Errno
+			if errors.As(err, &sysErr) && sysErr == windows.ERROR_DISK_FULL {
+				_ = f.Sync()
+				fmt.Printf("\r填充完成，共写入 %.2f GB，100.00%%\n", float64(written)/1024/1024/1024)
+				return nil
+			}
+			return err
+		}
+		written += uint64(n)
+
+		pct := float64(written) / float64(free) * 100
+		if pct > 100 {
+			pct = 100
+		}
+		fmt.Printf("\r进度：%.2f %%  已写：%.2f GB", pct, float64(written)/1024/1024/1024)
+	}
+}
+
+func getSystemVolume() (string, error) {
+	sysRoot := os.Getenv("SystemRoot")
+	if sysRoot == "" {
+		return "", errors.New("无法读取 SystemRoot 环境变量")
+	}
+	vol := filepath.VolumeName(sysRoot)
+	return vol, nil
+}
+
+func doWipeFree(driveArg string) {
+	vol := filepath.VolumeName(driveArg)
+	if vol == "" {
+		fmt.Fprintf(os.Stderr, "错误：%q 不是合法盘符\n", driveArg)
+		return
+	}
+
+	// 获取系统卷
+	sysVol, errSys := getSystemVolume()
+	if errSys != nil {
+		fmt.Fprintf(os.Stderr, "获取系统分区失败: %v\n", errSys)
+		return
+	}
+
+	// 禁止擦系统分区，不区分大小写
+	if strings.EqualFold(vol, sysVol) {
+		fmt.Fprintf(os.Stderr, "错误：禁止擦除系统分区 %s\n", vol)
+		return
+	}
+
+	// 校验盘符可访问
+	f, err := os.Open(vol)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "无法访问分区 %s : %v\n", vol, err)
+		return
+	}
+	_ = f.Close()
+
+	start := time.Now()
+	if err := wipeFree(vol); err != nil {
+		fmt.Fprintln(os.Stderr, "擦空闲失败：", err)
+	}
+	fmt.Printf("耗时：%v\n", time.Since(start))
+}
 
 func wipeBytes(b []byte) {
 	for i := range b {
@@ -1782,17 +1905,20 @@ func showInitPrompt() {
 	fmt.Print("请选择：")
 }
 
-func printHelp() {
+func printHelp(exeName string) {
 	fmt.Println("文件加密工具，用法：")
-	fmt.Printf("  %s           # 使用当前目录\n", filepath.Base(os.Args[0]))
-	fmt.Printf("  %s DIR       # 指定仓库所在目录\n", filepath.Base(os.Args[0]))
+	fmt.Printf("  %s              # 使用当前目录作为仓库目录\n", exeName)
+	fmt.Printf("  %s DIR          # 指定仓库所在目录，示例：%s D:\\myrepo\n", exeName, exeName)
+	fmt.Printf("  %s -w <DRIVE>:  # 擦除指定分区空余空间，示例：%s -w E:\n", exeName, exeName)
+	fmt.Printf("  %s -h|--help    # 显示帮助\n", exeName)
 }
 
 func main() {
 	exePath, err := os.Executable()
+	var exeName string
 	if err == nil {
-		base := strings.ToLower(filepath.Base(exePath))
-		skipSystemNames[base] = true
+		exeName = strings.ToLower(filepath.Base(exePath))
+		skipSystemNames[exeName] = true
 	}
 	var targetWorkDir string
 	switch len(os.Args) {
@@ -1806,7 +1932,7 @@ func main() {
 	case 2:
 		arg1 := os.Args[1]
 		if arg1 == "-h" || arg1 == "--help" {
-			printHelp()
+			printHelp(exeName)
 			return
 		}
 		targetWorkDir = arg1
@@ -1819,8 +1945,16 @@ func main() {
 			fmt.Printf("%q 不是目录\n", targetWorkDir)
 			return
 		}
+	case 3:
+		arg1 := os.Args[1]
+		if arg1 != "-w" {
+			printHelp(exeName)
+			return
+		}
+		doWipeFree(os.Args[2])
+		return
 	default:
-		printHelp()
+		printHelp(exeName)
 		return
 	}
 	if err := detectWorkDir(targetWorkDir); err != nil {
