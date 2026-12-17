@@ -210,7 +210,7 @@ func selectBookFile(repoDir string) (string, error) {
 		for i, p := range list {
 			fmt.Printf("%d. %s\n", i+1, p)
 		}
-		s, err := readPrompt("请输入序号选择：")
+		s, err := readPrompt("\n请输入序号选择：")
 		if err != nil {
 			return "", err
 		}
@@ -1166,7 +1166,6 @@ func doListDir() {
 	for i, d := range dirs {
 		fmt.Printf("[%d] %s\n", i+1, d)
 	}
-	fmt.Println()
 }
 
 func doEncrypt() {
@@ -1302,7 +1301,7 @@ func doDecrypt() {
 	}
 	printEntryMatchList(list)
 
-	selInput, err := readPrompt("选择序号（all / 1;3;5-7）：")
+	selInput, err := readPrompt("\n选择序号（all / 1;3;5-7）：")
 	if err != nil || selInput == "" {
 		return
 	}
@@ -1371,7 +1370,7 @@ func doDelete() {
 	}
 	printEntryMatchList(list)
 
-	selInput, err := readPrompt("选择序号（all / 1;3;5-7）：")
+	selInput, err := readPrompt("\n选择序号（all / 1;3;5-7）：")
 	if err != nil || selInput == "" {
 		return
 	}
