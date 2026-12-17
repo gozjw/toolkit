@@ -31,6 +31,7 @@ const (
 	appName     = "gsto"
 	appVersion  = "v1.26.0"
 	repoFolder  = ".gsto"
+	blobFolder  = "blob"
 	blockSuffix = ".ge"
 	bookSuffix  = ".gs"
 	fekLen      = 32
@@ -41,11 +42,10 @@ const (
 )
 
 var (
-	workRoot        string
+	workDir         string
 	repoDir         string
-	repoAbs         string
+	blobDir         string
 	bookPath        string
-	blobRoot        string
 	mainPwd         []byte
 	mainBook        PasswordBook
 	defaultBookName = "book" + bookSuffix
@@ -153,11 +153,11 @@ func ensureBlobDirByID(baseDir, blobID string) error {
 	return os.MkdirAll(filepath.Dir(blobIDToBlobPath(baseDir, blobID)), 0755)
 }
 
-func repoPaths(base string) (dir, abs, book, blob string) {
-	dir = filepath.Join(base, repoFolder)
+func repoPaths(base string) (abs, book, blob string) {
+	dir := filepath.Join(base, repoFolder)
 	abs, _ = filepath.Abs(dir)
 	book = filepath.Join(dir, defaultBookName)
-	blob = filepath.Join(dir, "blob")
+	blob = filepath.Join(dir, blobFolder)
 	return
 }
 
@@ -221,7 +221,7 @@ func hasAnyBook(repoDir string) (bool, error) {
 	return len(list) > 0, nil
 }
 
-func detectWorkRoot(baseDir string) error {
+func detectWorkDir(baseDir string) error {
 	absPath, err := filepath.Abs(baseDir)
 	if err != nil {
 		return err
@@ -229,8 +229,8 @@ func detectWorkRoot(baseDir string) error {
 	if err := os.Chdir(absPath); err != nil {
 		return fmt.Errorf("切换工作目录失败: %w", err)
 	}
-	workRoot = absPath
-	repoDir, repoAbs, _, blobRoot = repoPaths(workRoot)
+	workDir = absPath
+	repoDir, _, blobDir = repoPaths(absPath)
 	return nil
 }
 
@@ -272,21 +272,21 @@ func setFileMeta(path string, meta *FileMeta) {
 	_ = windows.SetFileTime(h, &ft, nil, nil)
 }
 
-func workRootRelativeMustUnderRootNotInRepo(absFile string) (string, error) {
+func mustUnderWorkDirAndNotInRepo(absFile string) (string, error) {
 	fAbs, err := filepath.Abs(absFile)
 	if err != nil {
 		return "", err
 	}
-	rootSlash := filepath.ToSlash(workRoot)
 	fileSlash := filepath.ToSlash(fAbs)
-	repoSlash := filepath.ToSlash(repoAbs)
+	rootSlash := filepath.ToSlash(workDir)
+	repoSlash := filepath.ToSlash(repoDir)
 	if fileSlash != rootSlash && !strings.HasPrefix(fileSlash, rootSlash+"/") {
 		return "", errors.New("文件不在仓库目录下，禁止添加")
 	}
 	if fileSlash == repoSlash || strings.HasPrefix(fileSlash, repoSlash+"/") {
 		return "", fmt.Errorf("%s 内部文件不允许加密", repoFolder)
 	}
-	rel, err := filepath.Rel(workRoot, fAbs)
+	rel, err := filepath.Rel(workDir, fAbs)
 	if err != nil {
 		return "", err
 	}
@@ -383,7 +383,7 @@ func matchBookMultiPattern(book PasswordBook, patterns []string) ([]*BookEntry, 
 func scanLocalGlob(patterns []string) ([]string, error) {
 	start := time.Now()
 	pathSet := make(map[string]struct{})
-	err := filepath.Walk(workRoot, func(p string, info os.FileInfo, err error) error {
+	err := filepath.Walk(workDir, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -399,7 +399,7 @@ func scanLocalGlob(patterns []string) ([]string, error) {
 			}
 			return nil
 		}
-		rel, err := filepath.Rel(workRoot, p)
+		rel, err := filepath.Rel(workDir, p)
 		if err != nil {
 			return nil
 		}
@@ -563,15 +563,15 @@ func decryptBook(password []byte, inPath string) (PasswordBook, error) {
 }
 
 func initRepo(base string, pwd []byte) (PasswordBook, error) {
-	dir, _, _, blob := repoPaths(base)
-	if err := os.MkdirAll(dir, 0755); err != nil {
+	newRepoAbs, _, newBlobDir := repoPaths(base)
+	if err := os.MkdirAll(newRepoAbs, 0755); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(blob, 0755); err != nil {
+	if err := os.MkdirAll(newBlobDir, 0755); err != nil {
 		return nil, err
 	}
 	bk := make(PasswordBook)
-	targetBook := filepath.Join(dir, defaultBookName)
+	targetBook := filepath.Join(newRepoAbs, defaultBookName)
 	if err := encryptBook(bk, pwd, targetBook); err != nil {
 		return nil, err
 	}
@@ -618,8 +618,8 @@ func readNewPassword() ([]byte, error) {
 }
 
 func unlockRepoAt(repoRoot string) (PasswordBook, []byte, string, error) {
-	repoDir, _, _, _ := repoPaths(repoRoot)
-	selected, err := selectBookFile(repoDir)
+	repoAbs, _, _ := repoPaths(repoRoot)
+	selected, err := selectBookFile(repoAbs)
 	if err != nil || selected == "" {
 		return nil, nil, "", err
 	}
@@ -773,7 +773,7 @@ func decryptStream(in io.Reader, out io.Writer, fek []byte) error {
 }
 
 func encryptSingleFileStream(relSlash string, oldBlobID string) (BookEntry, error) {
-	absPath := filepath.Join(workRoot, filepath.FromSlash(relSlash))
+	absPath := filepath.Join(workDir, filepath.FromSlash(relSlash))
 	statInfo, err := os.Stat(absPath)
 	if err != nil {
 		return BookEntry{}, fmt.Errorf("SKIP:%w", err)
@@ -781,7 +781,7 @@ func encryptSingleFileStream(relSlash string, oldBlobID string) (BookEntry, erro
 	if statInfo.IsDir() {
 		return BookEntry{}, fmt.Errorf("SKIP:不是文件")
 	}
-	rel, err := workRootRelativeMustUnderRootNotInRepo(absPath)
+	rel, err := mustUnderWorkDirAndNotInRepo(absPath)
 	if err != nil {
 		return BookEntry{}, fmt.Errorf("SKIP:%w", err)
 	}
@@ -797,8 +797,8 @@ func encryptSingleFileStream(relSlash string, oldBlobID string) (BookEntry, erro
 		blobID = hex.EncodeToString(u[:])
 	}
 	fek := randBytes(fekLen)
-	outFull := blobIDToBlobPath(blobRoot, blobID)
-	if err := ensureBlobDirByID(blobRoot, blobID); err != nil {
+	outFull := blobIDToBlobPath(blobDir, blobID)
+	if err := ensureBlobDirByID(blobDir, blobID); err != nil {
 		return BookEntry{}, err
 	}
 	inF, err := os.Open(absPath)
@@ -823,7 +823,7 @@ func encryptSingleFileStream(relSlash string, oldBlobID string) (BookEntry, erro
 }
 
 func decryptSingleFileStream(outRoot, rel string, entry BookEntry) error {
-	encPath := blobIDToBlobPath(blobRoot, entry.BlobID)
+	encPath := blobIDToBlobPath(blobDir, entry.BlobID)
 	encF, err := os.Open(encPath)
 	if err != nil {
 		return err
@@ -881,14 +881,14 @@ func doTask(task *Task) {
 			taskResult.newEntry = &entry
 		}
 	case TaskDecrypt:
-		if err := decryptSingleFileStream(workRoot, task.relPath, *task.entry); err != nil {
+		if err := decryptSingleFileStream(workDir, task.relPath, *task.entry); err != nil {
 			taskResult.ok = false
 			taskResult.err = err
 		} else {
 			taskResult.ok = true
 		}
 	case TaskDelete:
-		if err := os.Remove(blobIDToBlobPath(blobRoot, task.entry.BlobID)); err != nil {
+		if err := os.Remove(blobIDToBlobPath(blobDir, task.entry.BlobID)); err != nil {
 			taskResult.ok = false
 			taskResult.err = err
 		} else {
@@ -993,8 +993,7 @@ type syncWorkItem struct {
 	srcEnt BookEntry
 }
 
-func syncBookToOther(srcBook, dstBook PasswordBook, srcBlobDir, dstBase, dstBookPath string, dstPwd []byte) (SyncResult, error) {
-	_, _, _, dstBlobDir := repoPaths(dstBase)
+func syncBookToOther(srcBook, dstBook PasswordBook, srcBlobDir, dstBlobDir string) SyncResult {
 	var syncWorkItemList []syncWorkItem
 	var tasks []*Task
 	for _, srcEntry := range srcBook {
@@ -1059,16 +1058,13 @@ func syncBookToOther(srcBook, dstBook PasswordBook, srcBlobDir, dstBase, dstBook
 			fmt.Println("跳过删除远端多余条目！")
 		}
 	}
-	if err := encryptBook(dstBook, dstPwd, dstBookPath); err != nil {
-		return SyncResult{}, fmt.Errorf("保存目标仓库失败: %w", err)
-	}
 	return SyncResult{
 		addList:    addList,
 		updateList: updateList,
 		failList:   failList,
 		toRemove:   toRemove,
 		skipped:    len(srcBook) - len(syncWorkItemList),
-	}, nil
+	}
 }
 
 type listItem struct {
@@ -1458,13 +1454,13 @@ func doSync() {
 	if err != nil || targetDir == "" {
 		return
 	}
-	absBase, err := filepath.Abs(targetDir)
+	targetAbs, err := filepath.Abs(targetDir)
 	if err != nil {
 		fmt.Printf("\n解析目录失败：%v\n", err)
 		return
 	}
-	rd, _, _, _ := repoPaths(absBase)
-	hasBook, err := hasAnyBook(rd)
+	targetRepoAbs, _, _ := repoPaths(targetAbs)
+	hasBook, err := hasAnyBook(targetRepoAbs)
 	if err != nil {
 		fmt.Printf("\n扫描目标目录失败：%v\n", err)
 		return
@@ -1472,6 +1468,7 @@ func doSync() {
 	var dstBook PasswordBook
 	var dstPwd []byte
 	var dstBookPath string
+	var dstBlobDir string
 	if !hasBook {
 		confirmAnswer, err := readPrompt("目标目录无仓库，是否创建？(y/n)：")
 		if err != nil || strings.ToLower(confirmAnswer) != "y" {
@@ -1483,16 +1480,16 @@ func doSync() {
 			fmt.Println(err)
 			return
 		}
-		bk, err := initRepo(absBase, pwd)
+		bk, err := initRepo(targetAbs, pwd)
 		if err != nil {
 			fmt.Printf("\n创建仓库失败：%v\n", err)
 			return
 		}
 		dstBook = bk
 		dstPwd = pwd
-		_, _, dstBookPath, _ = repoPaths(absBase)
+		_, dstBookPath, dstBlobDir = repoPaths(targetAbs)
 	} else {
-		b, p, selectedBookPath, err := unlockRepoAt(absBase)
+		b, p, selectedBookPath, err := unlockRepoAt(targetAbs)
 		if err != nil {
 			fmt.Printf("\n打开仓库失败：%v\n", err)
 			return
@@ -1500,6 +1497,7 @@ func doSync() {
 		dstBook = b
 		dstPwd = p
 		dstBookPath = selectedBookPath
+		_, _, dstBlobDir = repoPaths(targetAbs)
 	}
 	var syncWorkItemList []syncWorkItem
 	for _, srcEntry := range mainBook {
@@ -1528,11 +1526,12 @@ func doSync() {
 		return
 	}
 	procStartTime := time.Now()
-	syncRes, err := syncBookToOther(mainBook, dstBook, blobRoot, targetDir, dstBookPath, dstPwd)
+	syncRes := syncBookToOther(mainBook, dstBook, blobDir, dstBlobDir)
+	err = encryptBook(dstBook, dstPwd, dstBookPath)
 	wipeBytes(dstPwd)
 	destroyBook(dstBook)
 	if err != nil {
-		fmt.Printf("\n同步异常：%v\n", err)
+		fmt.Printf("\n保存目标仓库失败：%v\n", err)
 		return
 	}
 	printResultGroups("同步拷贝明细", []resultGroup{
@@ -1555,7 +1554,7 @@ func doCleanRepo() {
 		fmt.Println("未打开仓库，无法扫描blob")
 		return
 	}
-	_, _, _, blobDir := repoPaths(workRoot)
+	_, _, blobDir := repoPaths(workDir)
 	validBlobInBook := make(map[string]bool)
 	for blobID := range mainBook {
 		validBlobInBook[blobID] = true
@@ -1753,7 +1752,7 @@ func showOnCell(items []cellItem, kSpace, cSpace string) {
 
 func showTitle() {
 	var items []cellItem
-	items = append(items, cellItem{"工作目录", workRoot})
+	items = append(items, cellItem{"工作目录", workDir})
 	items = append(items, cellItem{"并发数", strconv.Itoa(workerPoolSize)})
 	items = append(items, cellItem{"记录总数", strconv.Itoa(len(mainBook))})
 	if bookPath != "" {
@@ -1824,7 +1823,7 @@ func main() {
 		printHelp()
 		return
 	}
-	if err := detectWorkRoot(targetWorkDir); err != nil {
+	if err := detectWorkDir(targetWorkDir); err != nil {
 		fmt.Println("初始化工作目录失败：", err)
 		return
 	}
@@ -1850,7 +1849,7 @@ func main() {
 			fmt.Println("初始化失败：", err)
 			return
 		}
-		if err := os.MkdirAll(blobRoot, 0755); err != nil {
+		if err := os.MkdirAll(blobDir, 0755); err != nil {
 			fmt.Println("初始化失败：", err)
 			return
 		}
@@ -1859,7 +1858,7 @@ func main() {
 			fmt.Println(err)
 			return
 		}
-		book, err := initRepo(workRoot, p)
+		book, err := initRepo(workDir, p)
 		if err != nil {
 			fmt.Println("初始化失败：", err)
 			return
@@ -1874,7 +1873,7 @@ func main() {
 		fmt.Println("仓库初始化完成")
 	} else {
 		showTitle()
-		b, p, selectedPath, err := unlockRepoAt(workRoot)
+		b, p, selectedPath, err := unlockRepoAt(workDir)
 		if err != nil {
 			fmt.Println("解锁失败：", err)
 			return
