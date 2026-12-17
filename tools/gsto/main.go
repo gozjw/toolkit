@@ -127,8 +127,8 @@ type FileMeta struct {
 }
 
 type BookEntry struct {
+	BlobID  string    `json:"-"`
 	RelPath string    `json:"relpath"`
-	BlobID  string    `json:"blob_id"`
 	FEK     []byte    `json:"fek"`
 	Meta    *FileMeta `json:"meta,omitempty"`
 }
@@ -573,6 +573,10 @@ func decryptBook(password []byte, inPath string) (PasswordBook, error) {
 	if err := json.Unmarshal(plain, &book); err != nil {
 		return nil, err
 	}
+	for bid, ent := range book {
+		ent.BlobID = bid
+		book[bid] = ent
+	}
 	return book, nil
 }
 
@@ -1011,6 +1015,7 @@ func syncBookToOther(srcBook, dstBook PasswordBook, srcBlobDir, dstBase, dstBook
 		})
 	}
 
+	fmt.Printf("正在执行 %d 个同步任务，请勿关闭...\n", len(tasks))
 	results := submitTasks(tasks)
 
 	var addList, updateList, failList []string
@@ -1229,7 +1234,7 @@ func doEncrypt() {
 		})
 	}
 
-	fmt.Printf("开始执行 %d 个加密任务...\n", len(tasks))
+	fmt.Printf("正在执行 %d 个加密任务，请勿关闭...\n", len(tasks))
 	results := submitTasks(tasks)
 
 	var addList, updateList, skipList, failList []string
@@ -1323,7 +1328,7 @@ func doDecrypt() {
 		})
 	}
 
-	fmt.Printf("开始执行 %d 个解密任务...\n", len(tasks))
+	fmt.Printf("正在执行 %d 个解密任务，请勿关闭...\n", len(tasks))
 	results := submitTasks(tasks)
 
 	var okList, failList []string
@@ -1392,7 +1397,7 @@ func doDelete() {
 		})
 	}
 
-	fmt.Printf("开始执行 %d 个删除任务...\n", len(tasks))
+	fmt.Printf("正在执行 %d 个删除任务，请勿关闭...\n", len(tasks))
 	results := submitTasks(tasks)
 
 	var okList, failList []string
