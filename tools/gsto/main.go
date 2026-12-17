@@ -1246,7 +1246,6 @@ func doList() {
 	for i, item := range list {
 		fmt.Printf("[%d] [%s] %s\n", i+1, item.mtime, item.rel)
 	}
-	fmt.Println()
 }
 
 func doListDir() {
