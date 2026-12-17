@@ -1830,7 +1830,7 @@ func main() {
 	}
 	workerPoolSize = max(runtime.NumCPU()*2, 2)
 	taskProgress = &TaskProgress{}
-	taskChan = make(chan *Task, 100)
+	taskChan = make(chan *Task, workerPoolSize)
 	for i := 0; i < workerPoolSize; i++ {
 		go workerLoop()
 	}
