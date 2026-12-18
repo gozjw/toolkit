@@ -277,10 +277,9 @@ func ensureBlobDirByID(baseDir, blobID string) error {
 }
 
 func repoPaths(base string) (abs, book, blob string) {
-	dir := filepath.Join(base, repoFolder)
-	abs, _ = filepath.Abs(dir)
-	book = filepath.Join(dir, defaultBookName)
-	blob = filepath.Join(dir, blobFolder)
+	abs = filepath.Join(base, repoFolder)
+	book = filepath.Join(abs, defaultBookName)
+	blob = filepath.Join(abs, blobFolder)
 	return
 }
 
@@ -353,7 +352,7 @@ func detectWorkDir(baseDir string) error {
 		return fmt.Errorf("切换工作目录失败: %w", err)
 	}
 	workDir = absPath
-	repoDir, _, blobDir = repoPaths(absPath)
+	repoDir, _, blobDir = repoPaths(workDir)
 	return nil
 }
 
@@ -395,40 +394,24 @@ func setFileMeta(path string, meta *FileMeta) {
 	_ = windows.SetFileTime(h, &ft, nil, nil)
 }
 
+// absFile：调用方传入已经解析完成的绝对路径（系统分隔符）
 func mustUnderWorkDirAndNotInRepo(absFile string) (string, error) {
-	fAbs, err := filepath.Abs(absFile)
-	if err != nil {
-		return "", err
-	}
-	fileSlash := filepath.ToSlash(fAbs)
+	fileSlash := filepath.ToSlash(absFile)
 	rootSlash := filepath.ToSlash(workDir)
 	repoSlash := filepath.ToSlash(repoDir)
+
 	if fileSlash != rootSlash && !strings.HasPrefix(fileSlash, rootSlash+"/") {
 		return "", errors.New("文件不在仓库目录下，禁止添加")
 	}
 	if fileSlash == repoSlash || strings.HasPrefix(fileSlash, repoSlash+"/") {
 		return "", fmt.Errorf("%s 内部文件不允许加密", repoFolder)
 	}
-	rel, err := filepath.Rel(workDir, fAbs)
+
+	rel, err := filepath.Rel(workDir, absFile)
 	if err != nil {
 		return "", err
 	}
 	return filepath.ToSlash(rel), nil
-}
-
-func safeJoin(root, rel string) (string, error) {
-	rootAbs, err := filepath.Abs(root)
-	if err != nil {
-		return "", err
-	}
-	target := filepath.Join(rootAbs, rel)
-	targetClean := filepath.Clean(target)
-	rootSlash := filepath.ToSlash(rootAbs)
-	targetSlash := filepath.ToSlash(targetClean)
-	if !strings.HasPrefix(targetSlash, rootSlash+"/") && targetSlash != rootSlash {
-		return "", errors.New("路径逃逸")
-	}
-	return targetClean, nil
 }
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
@@ -945,17 +928,14 @@ func encryptSingleFileStream(relSlash string, oldBlobID string) (BookEntry, erro
 	}, nil
 }
 
-func decryptSingleFileStream(outRoot, rel string, entry BookEntry) error {
+func decryptSingleFileStream(outRoot string, entry BookEntry) error {
 	encPath := blobIDToBlobPath(blobDir, entry.BlobID)
 	encF, err := os.Open(encPath)
 	if err != nil {
 		return err
 	}
 	defer encF.Close()
-	targetFile, err := safeJoin(outRoot, rel)
-	if err != nil {
-		return err
-	}
+	targetFile := filepath.Join(outRoot, entry.RelPath)
 	if err := os.MkdirAll(filepath.Dir(targetFile), 0755); err != nil {
 		return err
 	}
@@ -1004,7 +984,7 @@ func doTask(task *Task) {
 			taskResult.newEntry = &entry
 		}
 	case TaskDecrypt:
-		if err := decryptSingleFileStream(workDir, task.relPath, *task.entry); err != nil {
+		if err := decryptSingleFileStream(workDir, *task.entry); err != nil {
 			taskResult.ok = false
 			taskResult.err = err
 		} else {
@@ -1409,7 +1389,6 @@ func doDecrypt() {
 		entry := list[idx-1]
 		tasks = append(tasks, &Task{
 			typ:      TaskDecrypt,
-			relPath:  entry.RelPath,
 			entry:    entry,
 			progress: taskProgress,
 		})
