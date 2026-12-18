@@ -42,7 +42,6 @@ const (
 	nonceLen    = 12 // 密码本，blob都用这个配置
 	gcmTagSize  = 16
 	blockSize   = 1 << 20 // 1 MiB
-
 )
 
 var (
@@ -1995,10 +1994,10 @@ func main() {
 		bookPath = selectedPath
 	}
 	mainMenu := []menuItem{
-		{label: "查看文件列表", action: doList},
-		{label: "查看目录列表", action: doListDir},
+		{label: "文件列表", action: doList},
+		{label: "目录列表", action: doListDir},
 		{label: "添加/更新", action: doEncrypt},
-		{label: "解密", action: doDecrypt},
+		{label: "还原", action: doDecrypt},
 		{label: "删除", action: doDelete},
 		{label: "修改密码", action: doChangePassword},
 		{label: "重命名密码本", action: doRenameBook},
