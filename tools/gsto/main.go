@@ -1205,7 +1205,7 @@ func doList() {
 	sort.Slice(list, func(i, j int) bool {
 		return naturalLess(list[i].rel, list[j].rel)
 	})
-	fmt.Printf("\n==== 文件列表，共 %d 条记录 ====\n", len(list))
+	fmt.Printf("\n========== 文件列表，共 %d 条记录 ==========\n", len(list))
 	for i, item := range list {
 		fmt.Printf("[%d] [%s] %s\n", i+1, item.mtime, item.rel)
 	}
@@ -1231,7 +1231,7 @@ func doListDir() {
 	sort.Slice(dirs, func(i, j int) bool {
 		return naturalLess(dirs[i], dirs[j])
 	})
-	fmt.Printf("\n==== 目录列表，共 %d 个目录 ====\n", len(dirs))
+	fmt.Printf("\n========== 目录列表，共 %d 个目录 ==========\n", len(dirs))
 	for i, d := range dirs {
 		fmt.Printf("[%d] %s\n", i+1, d)
 	}
@@ -1617,7 +1617,7 @@ func doSync() {
 		})
 	}
 	skippedCnt := len(mainBook) - len(syncWorkItemList)
-	fmt.Printf("\n==== 预检查结果 ====\n")
+	fmt.Printf("\n========== 预检查结果 ==========\n")
 	fmt.Printf("待同步数量：%d\n", len(syncWorkItemList))
 	fmt.Printf("跳过数量：%d\n\n", skippedCnt)
 	if len(syncWorkItemList) == 0 {
@@ -1708,7 +1708,7 @@ func doCleanRepo() {
 		}
 	}
 	if len(orphanDiskFiles) > 0 {
-		fmt.Println("\n==== 孤儿文件（文件存在，密码本无记录） ====")
+		fmt.Println("\n========== 孤儿文件（文件存在，密码本无记录） ==========")
 		for i, fp := range orphanDiskFiles {
 			fmt.Printf("  [%d] %s\n", i+1, fp)
 		}
@@ -1732,7 +1732,7 @@ func doCleanRepo() {
 		fmt.Println("\n未发现孤儿文件。")
 	}
 	if len(orphanRecords) > 0 {
-		fmt.Println("\n==== 孤儿记录（密码本存在，文件丢失）====\n", len(orphanRecords))
+		fmt.Println("\n========== 孤儿记录（密码本存在，文件丢失）==========\n", len(orphanRecords))
 		for i, it := range orphanRecords {
 			fmt.Printf("  [%d] %s\n", i+1, it.relPath)
 		}
@@ -1779,7 +1779,7 @@ type resultGroup struct {
 }
 
 func printResultGroups(heading string, groups []resultGroup) {
-	fmt.Printf("\n==== %s ====\n", heading)
+	fmt.Printf("\n========== %s ==========\n", heading)
 	first := true
 	for _, g := range groups {
 		if len(g.lines) == 0 {
@@ -1906,15 +1906,6 @@ func main() {
 		skipSystemNames[exeName] = true
 	}
 	var targetWorkDir string
-	var runWithDir bool
-	defer func() {
-		if !runWithDir {
-			fmt.Println("\n按任意键退出...")
-			fmt.Scanln()
-		} else {
-			fmt.Printf("\n退出 %s\n", appName)
-		}
-	}()
 	switch len(os.Args) {
 	case 1:
 		cwd, err := os.Getwd()
@@ -1929,7 +1920,6 @@ func main() {
 			printHelp(exeName)
 			return
 		}
-		runWithDir = true
 		targetWorkDir = arg1
 		stat, err := os.Stat(targetWorkDir)
 		if err != nil {
