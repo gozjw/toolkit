@@ -1906,6 +1906,15 @@ func main() {
 		skipSystemNames[exeName] = true
 	}
 	var targetWorkDir string
+	var runWithDir bool
+	defer func() {
+		if !runWithDir {
+			fmt.Println("\n按任意键退出...")
+			fmt.Scanln()
+		} else {
+			fmt.Printf("\n退出 %s\n", appName)
+		}
+	}()
 	switch len(os.Args) {
 	case 1:
 		cwd, err := os.Getwd()
@@ -1920,6 +1929,7 @@ func main() {
 			printHelp(exeName)
 			return
 		}
+		runWithDir = true
 		targetWorkDir = arg1
 		stat, err := os.Stat(targetWorkDir)
 		if err != nil {
@@ -2053,5 +2063,4 @@ menuLoop:
 	destroyMainBook()
 	wipeBytes(mainPwd)
 	mainPwd = nil
-	fmt.Printf("\n退出 %s\n", appName)
 }
