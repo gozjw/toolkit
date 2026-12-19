@@ -85,28 +85,19 @@ const (
 	TaskCopyBlob
 )
 
-type TaskAction byte
-
-const (
-	TaskUpdate TaskAction = iota
-	TaskAdd
-	TaskSkip
-)
-
 type Task struct {
-	typ      TaskType
-	entry    *BookEntry
-	srcBlob  string
-	dstBlob  string
-	result   *TaskResult
-	progress *TaskProgress
+	typ     TaskType
+	entry   *BookEntry
+	srcBlob string
+	dstBlob string
+	result  *TaskResult
 }
 
 type TaskResult struct {
-	typ    TaskType
-	entry  *BookEntry
-	action TaskAction
-	err    error
+	typ   TaskType
+	entry *BookEntry
+	isAdd bool
+	err   error
 }
 
 type SyncResult struct {
@@ -127,6 +118,7 @@ type BookEntry struct {
 	RelPath string    `json:"relpath"`
 	FEK     []byte    `json:"fek"`
 	Meta    *FileMeta `json:"meta,omitempty"`
+	Size    int64     `json:"size"`
 }
 
 type PasswordBook map[string]BookEntry
@@ -359,18 +351,6 @@ func detectWorkDir(baseDir string) error {
 	return nil
 }
 
-func getFileMeta(path string) (*FileMeta, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	meta := &FileMeta{MTime: info.ModTime()}
-	if stat, ok := info.Sys().(*windows.Win32FileAttributeData); ok {
-		meta.CTime = time.Unix(0, stat.CreationTime.Nanoseconds())
-	}
-	return meta, nil
-}
-
 func setFileMeta(path string, meta *FileMeta) {
 	if meta == nil {
 		return
@@ -532,7 +512,7 @@ func scanLocalGlob(patterns []string) ([]string, error) {
 	sort.Slice(list, func(i, j int) bool {
 		return naturalLess(list[i], list[j])
 	})
-	fmt.Printf("扫描完成，耗时：%v，匹配数量：%d\n", time.Since(start), len(list))
+	fmt.Printf("扫描完成，耗时：%v，匹配本地文件数量：%d\n", time.Since(start), len(list))
 	return list, nil
 }
 
@@ -881,49 +861,50 @@ func decryptStream(in io.Reader, out io.Writer, fek []byte) error {
 	return nil
 }
 
-func encryptSingleFileStream(entry *BookEntry) (TaskAction, error) {
-	absPath := filepath.Join(workDir, filepath.FromSlash(entry.RelPath))
-	statInfo, err := os.Stat(absPath)
-	if err != nil {
-		return TaskSkip, err
-	}
-	if statInfo.IsDir() {
-		return TaskSkip, fmt.Errorf("不是文件")
-	}
-	rel, err := mustUnderWorkDirAndNotInRepo(absPath)
-	if err != nil {
-		return TaskSkip, err
-	}
-	meta, err := getFileMeta(absPath)
-	if err != nil {
-		return TaskSkip, err
-	}
+func encryptSingleFileStream(entry *BookEntry) (bool, error) {
 	var blobID string
-	var action = TaskUpdate
+	var isAdd bool
 	if entry.BlobID != "" {
 		blobID = entry.BlobID
 	} else {
 		u := uuid.New()
 		blobID = hex.EncodeToString(u[:])
-		action = TaskAdd
+		isAdd = true
 	}
+	absPath := filepath.Join(workDir, filepath.FromSlash(entry.RelPath))
+	statInfo, err := os.Stat(absPath)
+	if err != nil {
+		return isAdd, err
+	}
+	if statInfo.IsDir() {
+		return isAdd, fmt.Errorf("不是文件")
+	}
+	rel, err := mustUnderWorkDirAndNotInRepo(absPath)
+	if err != nil {
+		return isAdd, err
+	}
+	meta := &FileMeta{MTime: statInfo.ModTime()}
+	if stat, ok := statInfo.Sys().(*windows.Win32FileAttributeData); ok {
+		meta.CTime = time.Unix(0, stat.CreationTime.Nanoseconds())
+	}
+
 	fek := randBytes(fekLen)
 	outFull := blobIDToBlobPath(blobDir, blobID)
 	if err := ensureBlobDirByID(blobDir, blobID); err != nil {
-		return action, err
+		return isAdd, err
 	}
 	inF, err := os.Open(absPath)
 	if err != nil {
-		return action, err
+		return isAdd, err
 	}
 	defer inF.Close()
 	outF, err := os.Create(outFull)
 	if err != nil {
-		return action, err
+		return isAdd, err
 	}
 	defer outF.Close()
 	if err := encryptStream(inF, outF, fek); err != nil {
-		return action, err
+		return isAdd, err
 	}
 	if len(entry.FEK) > 0 {
 		wipeBytes(entry.FEK)
@@ -932,7 +913,8 @@ func encryptSingleFileStream(entry *BookEntry) (TaskAction, error) {
 	entry.BlobID = blobID
 	entry.FEK = fek
 	entry.Meta = meta
-	return action, nil
+	entry.Size = statInfo.Size()
+	return isAdd, nil
 }
 
 func decryptSingleFileStream(entry *BookEntry) error {
@@ -981,7 +963,7 @@ func doTask(task *Task) {
 	}
 	switch task.typ {
 	case TaskEncrypt:
-		taskResult.action, taskResult.err = encryptSingleFileStream(task.entry)
+		taskResult.isAdd, taskResult.err = encryptSingleFileStream(task.entry)
 	case TaskDecrypt:
 		taskResult.err = decryptSingleFileStream(task.entry)
 	case TaskDelete:
@@ -990,9 +972,7 @@ func doTask(task *Task) {
 		taskResult.err = copyBlob(task.srcBlob, task.dstBlob)
 	}
 	task.result = &taskResult
-	if task.progress != nil {
-		task.progress.OneDone()
-	}
+	taskProgress.OneDone()
 }
 
 func workerLoop() {
@@ -1061,7 +1041,6 @@ func submitTasks(tasks []*Task) []*TaskResult {
 	taskProgress.Run()
 	for _, t := range tasks {
 		taskWG.Add(1)
-		t.progress = taskProgress
 		taskChan <- t
 	}
 	taskWG.Wait()
@@ -1086,7 +1065,8 @@ func syncBookToOther(srcBook, dstBook PasswordBook, srcBlobDir, dstBlobDir strin
 	for _, srcEntry := range srcBook {
 		dstEntry := findEntryByRelPath(dstBook, srcEntry.RelPath)
 		if dstEntry != nil && dstEntry.Meta != nil && srcEntry.Meta != nil &&
-			dstEntry.Meta.MTime.Equal(srcEntry.Meta.MTime) {
+			dstEntry.Meta.MTime.Equal(srcEntry.Meta.MTime) &&
+			dstEntry.Size == srcEntry.Size {
 			continue
 		}
 		_ = ensureBlobDirByID(dstBlobDir, srcEntry.BlobID)
@@ -1237,6 +1217,11 @@ func doListDir() {
 	}
 }
 
+type encryptItem struct {
+	rel   string
+	entry *BookEntry
+}
+
 func doEncrypt() {
 	patternInput, err := readPrompt("通配符过滤（cs/*;*.txt）：")
 	if err != nil || patternInput == "" {
@@ -1255,36 +1240,60 @@ func doEncrypt() {
 		fmt.Println("没有匹配本地文件")
 		return
 	}
-	var addGroup, updateGroup []string
+	var addGroup, updateGroup []encryptItem
 	for _, rel := range list {
 		oldEntry := findEntryByRelPath(mainBook, rel)
 		if oldEntry == nil {
-			addGroup = append(addGroup, rel)
-		} else {
-			updateGroup = append(updateGroup, rel)
+			addGroup = append(addGroup, encryptItem{
+				rel: rel,
+			})
+			continue
 		}
+		absPath := filepath.Join(workDir, filepath.FromSlash(rel))
+		statInfo, err := os.Stat(absPath)
+		if err != nil {
+			updateGroup = append(updateGroup, encryptItem{
+				entry: oldEntry,
+			})
+			continue
+		}
+		if oldEntry.Meta != nil &&
+			statInfo.Size() == oldEntry.Size &&
+			statInfo.ModTime().Equal(oldEntry.Meta.MTime) {
+			continue
+		}
+		updateGroup = append(updateGroup, encryptItem{
+			entry: oldEntry,
+		})
 	}
 
-	list = append(updateGroup, addGroup...)
 	updateCount := len(updateGroup)
 	addCount := len(addGroup)
+	itemList := append(updateGroup, addGroup...)
+
+	if len(itemList) == 0 {
+		fmt.Println("匹配的本地文件均无需变更，无新增/更新任务")
+		return
+	}
+
 	fmt.Println("\n匹配列表：")
-	for i, rel := range list {
+	for i, relItem := range itemList {
 		if i < updateCount {
-			fmt.Printf("[%d][更新] %s\n", i+1, rel)
+			fmt.Printf("[%d][更新] %s\n", i+1, relItem.entry.RelPath)
 			if addCount > 0 && i == updateCount-1 {
 				fmt.Println()
 			}
 		} else {
-			fmt.Printf("[%d][新增] %s\n", i+1, rel)
+			fmt.Printf("[%d][新增] %s\n", i+1, relItem.rel)
 		}
 	}
 	fmt.Printf("\n[匹配统计] 新增：%d 更新：%d\n\n", addCount, updateCount)
+
 	selectionInput, err := readPrompt("选择序号（all / 1;3;5-7）：")
 	if err != nil || selectionInput == "" {
 		return
 	}
-	sel, err := parseSelection(selectionInput, len(list))
+	sel, err := parseSelection(selectionInput, len(itemList))
 	if err != nil {
 		fmt.Println(err)
 		return
@@ -1292,42 +1301,38 @@ func doEncrypt() {
 	procStartTime := time.Now()
 	tasks := make([]*Task, 0, len(sel))
 	for _, idx := range sel {
-		relSlash := list[idx-1]
-		if entry := findEntryByRelPath(mainBook, relSlash); entry != nil {
+		item := itemList[idx-1]
+		if item.entry != nil {
 			tasks = append(tasks, &Task{
 				typ:   TaskEncrypt,
-				entry: entry,
+				entry: item.entry,
 			})
 		} else {
 			tasks = append(tasks, &Task{
 				typ: TaskEncrypt,
 				entry: &BookEntry{
-					RelPath: relSlash,
+					RelPath: item.rel,
 				},
 			})
 		}
 	}
+
 	ans, err := readPrompt(fmt.Sprintf("共 %d 个任务，确认加密？(y/n): ", len(tasks)))
 	if err != nil || ans != "y" {
 		return
 	}
 	fmt.Println("正在执行，请勿关闭...")
 	results := submitTasks(tasks)
-	var addList, updateList, skipList, failList []string
+	var addList, updateList, failList []string
 	for _, resultItem := range results {
 		if resultItem.err != nil {
-			if resultItem.action == TaskSkip {
-				skipList = append(skipList, fmt.Sprintf("[跳过] %s：%s",
-					resultItem.entry.RelPath, resultItem.err))
-			} else {
-				failList = append(failList, fmt.Sprintf("[失败] %s：%v",
-					resultItem.entry.RelPath, resultItem.err))
-			}
+			failList = append(failList, fmt.Sprintf("[失败] %s：%v",
+				resultItem.entry.RelPath, resultItem.err))
 			continue
 		}
 		newEntry := resultItem.entry
 		mainBook[newEntry.BlobID] = *newEntry
-		if resultItem.action == TaskAdd {
+		if resultItem.isAdd {
 			addList = append(addList, fmt.Sprintf("[新增] %s ok", newEntry.RelPath))
 		} else {
 			updateList = append(updateList, fmt.Sprintf("[更新] %s ok", newEntry.RelPath))
@@ -1336,15 +1341,14 @@ func doEncrypt() {
 	printResultGroups("加密明细", []resultGroup{
 		{"新增", addList},
 		{"更新", updateList},
-		{"跳过", skipList},
 		{"失败", failList},
 	})
 	if err := saveMainBook(); err != nil {
 		fmt.Printf("\n保存仓库失败：%v\n", err)
 		return
 	}
-	fmt.Printf("\n处理完成，耗时：%v\n新增：%d 更新：%d 跳过：%d 失败：%d\n",
-		time.Since(procStartTime), len(addList), len(updateList), len(skipList), len(failList))
+	fmt.Printf("\n处理完成，耗时：%v\n新增：%d 更新：%d 失败：%d\n",
+		time.Since(procStartTime), len(addList), len(updateList), len(failList))
 }
 
 func doDecrypt() {
@@ -1608,7 +1612,8 @@ func doSync() {
 	for _, srcEntry := range mainBook {
 		dstEntry := findEntryByRelPath(dstBook, srcEntry.RelPath)
 		if dstEntry != nil && dstEntry.Meta != nil && srcEntry.Meta != nil &&
-			dstEntry.Meta.MTime.Equal(srcEntry.Meta.MTime) {
+			dstEntry.Meta.MTime.Equal(srcEntry.Meta.MTime) &&
+			dstEntry.Size == srcEntry.Size {
 			continue
 		}
 		syncWorkItemList = append(syncWorkItemList, syncWorkItem{
