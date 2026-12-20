@@ -2074,7 +2074,6 @@ func main() {
 		showInitPrompt()
 		ans, err := readPrompt("")
 		if err != nil || ans != "1" {
-			fmt.Println("退出")
 			return
 		}
 		if err := os.MkdirAll(repoDir, 0755); err != nil {
