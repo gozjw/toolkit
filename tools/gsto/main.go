@@ -2092,12 +2092,12 @@ func main() {
 			fmt.Println("初始化失败：", err)
 			return
 		}
+		bookPath = defaultBookPath
 		if err := saveMainBook(); err != nil {
 			fmt.Println("保存失败：", err)
 			return
 		}
 		mainPwd = pwd
-		bookPath = defaultBookPath
 		fmt.Println("仓库初始化完成")
 	} else {
 		showTitle()
