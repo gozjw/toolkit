@@ -2036,7 +2036,8 @@ func main() {
 	if err := os.Chdir(workDir); err != nil {
 		fmt.Printf("切换工作目录失败：%s\n", err.Error())
 	}
-	repoDir, bookPath, blobDir = repoPaths(workDir)
+	var defaultBookPath string
+	repoDir, defaultBookPath, blobDir = repoPaths(workDir)
 	workerPoolSize = max(runtime.NumCPU()*2, 2)
 	taskProgress = &TaskProgress{}
 	taskChan = make(chan *Task, workerPoolSize)
@@ -2087,16 +2088,16 @@ func main() {
 			return
 		}
 		mainBook = make(PasswordBook)
-		bookPath := filepath.Join(repoDir, defaultBookName)
-		if err := encryptBook(mainBook, pwd, bookPath); err != nil {
+		if err := encryptBook(mainBook, pwd, defaultBookPath); err != nil {
 			fmt.Println("初始化失败：", err)
 			return
 		}
-		mainPwd = pwd
 		if err := saveMainBook(); err != nil {
 			fmt.Println("保存失败：", err)
 			return
 		}
+		mainPwd = pwd
+		bookPath = defaultBookPath
 		fmt.Println("仓库初始化完成")
 	} else {
 		showTitle()
