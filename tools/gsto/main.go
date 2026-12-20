@@ -631,6 +631,9 @@ func randBytes(n int) []byte {
 }
 
 func encryptBook(book PasswordBook, password []byte, outPath string) error {
+	if len(password) == 0 {
+		return errors.New("密码不能为空")
+	}
 	raw, err := json.Marshal(book)
 	if err != nil {
 		return err
@@ -663,6 +666,9 @@ func encryptBook(book PasswordBook, password []byte, outPath string) error {
 }
 
 func decryptBook(password []byte, inPath string) (PasswordBook, error) {
+	if len(password) == 0 {
+		return nil, errors.New("密码不能为空")
+	}
 	f, err := os.Open(inPath)
 	if err != nil {
 		return nil, err
@@ -2093,11 +2099,11 @@ func main() {
 			return
 		}
 		bookPath = defaultBookPath
+		mainPwd = pwd
 		if err := saveMainBook(); err != nil {
 			fmt.Println("保存失败：", err)
 			return
 		}
-		mainPwd = pwd
 		fmt.Println("仓库初始化完成")
 	} else {
 		showTitle()
