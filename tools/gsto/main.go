@@ -1101,7 +1101,6 @@ type listItem struct {
 
 func doList() {
 	if len(mainBook) == 0 {
-		fmt.Println("仓库无数据")
 		return
 	}
 	patternInput, err := readPrompt("通配符匹配（*;doc/*;*.pdf）：")
@@ -1142,6 +1141,10 @@ func doList() {
 			})
 		}
 	}
+	if len(list) == 0 {
+		fmt.Println("无匹配文件")
+		return
+	}
 	sort.Slice(list, func(i, j int) bool {
 		return naturalLess(list[i].rel, list[j].rel)
 	})
@@ -1153,7 +1156,6 @@ func doList() {
 
 func doListDir() {
 	if len(mainBook) == 0 {
-		fmt.Println("仓库无数据")
 		return
 	}
 	pathSet := make(map[string]struct{})
@@ -1165,7 +1167,7 @@ func doListDir() {
 		pathSet[dir] = struct{}{}
 	}
 	if len(pathSet) == 0 {
-		fmt.Println("仓库无目录")
+		fmt.Println("无目录")
 		return
 	}
 	dirs := make([]string, 0, len(pathSet))
