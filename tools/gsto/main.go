@@ -708,10 +708,6 @@ func decryptBook(password []byte, inPath string) (PasswordBook, error) {
 	return book, nil
 }
 
-func saveMainBook() error {
-	return encryptBook(mainBook, mainPwd, bookPath)
-}
-
 func readPrompt(prompt string) (string, error) {
 	fmt.Print(prompt)
 	line, err := lineReader.ReadString('\n')
@@ -1311,7 +1307,7 @@ func doEncrypt() {
 		{"更新", updateList},
 		{"失败", failList},
 	})
-	if err := saveMainBook(); err != nil {
+	if err := encryptBook(mainBook, mainPwd, bookPath); err != nil {
 		fmt.Printf("\n保存仓库失败：%v\n", err)
 		return
 	}
@@ -1320,8 +1316,7 @@ func doEncrypt() {
 }
 
 func doDecrypt() {
-	empty := len(mainBook) == 0
-	if empty {
+	if len(mainBook) == 0 {
 		fmt.Println("仓库暂无数据")
 		return
 	}
@@ -1447,7 +1442,7 @@ func doDelete() {
 		{"成功", okList},
 		{"失败", failList},
 	})
-	if err := saveMainBook(); err != nil {
+	if err := encryptBook(mainBook, mainPwd, bookPath); err != nil {
 		fmt.Printf("\n保存仓库失败：%v\n", err)
 		return
 	}
@@ -1833,7 +1828,7 @@ func doCleanRepo() {
 				}
 			}
 			if recOk > 0 {
-				if err := saveMainBook(); err != nil {
+				if err := encryptBook(mainBook, mainPwd, bookPath); err != nil {
 					fmt.Printf("\n保存密码本失败: %v\n", err)
 				}
 			}
@@ -2100,10 +2095,6 @@ func main() {
 		}
 		bookPath = defaultBookPath
 		mainPwd = pwd
-		if err := saveMainBook(); err != nil {
-			fmt.Println("保存失败：", err)
-			return
-		}
 		fmt.Println("仓库初始化完成")
 	} else {
 		showTitle()
