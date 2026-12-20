@@ -1300,12 +1300,12 @@ func doEncrypt() {
 		}
 		mainBook[newEntry.BlobID] = newEntry
 		if resultItem.isAdd {
-			addList = append(addList, fmt.Sprintf("[新增] %s ok", newEntry.RelPath))
+			addList = append(addList, fmt.Sprintf("%s ok", newEntry.RelPath))
 		} else {
-			updateList = append(updateList, fmt.Sprintf("[更新] %s ok", newEntry.RelPath))
+			updateList = append(updateList, fmt.Sprintf("%s ok", newEntry.RelPath))
 		}
 	}
-	printResultGroups("加密明细", []resultGroup{
+	printResults("加密明细", []resultGroup{
 		{"新增", addList},
 		{"更新", updateList},
 		{"失败", failList},
@@ -1368,14 +1368,14 @@ func doDecrypt() {
 	var okList, failList []string
 	for _, resultItem := range results {
 		if resultItem.err != nil {
-			failList = append(failList, fmt.Sprintf("[失败] %s：%v",
+			failList = append(failList, fmt.Sprintf("%s：%v",
 				resultItem.entry.RelPath, resultItem.err))
 		} else {
-			okList = append(okList, fmt.Sprintf("[还原] %s ok", resultItem.entry.RelPath))
+			okList = append(okList, fmt.Sprintf("%s ok", resultItem.entry.RelPath))
 		}
 	}
-	printResultGroups("解密明细", []resultGroup{
-		{"成功", okList},
+	printResults("解密明细", []resultGroup{
+		{"还原", okList},
 		{"失败", failList},
 	})
 	fmt.Printf("\n解密完成，耗时：%v\n还原：%d 失败：%d\n",
@@ -1433,16 +1433,16 @@ func doDelete() {
 	var okList, failList []string
 	for _, resultItem := range results {
 		if resultItem.err != nil {
-			failList = append(failList, fmt.Sprintf("[失败] %s：%v",
+			failList = append(failList, fmt.Sprintf("%s：%v",
 				resultItem.entry.RelPath, resultItem.err))
 			continue
 		}
 		wipeBytes(resultItem.entry.FEK)
 		delete(mainBook, resultItem.entry.BlobID)
-		okList = append(okList, fmt.Sprintf("[删除] %s ok", resultItem.entry.RelPath))
+		okList = append(okList, fmt.Sprintf("%s ok", resultItem.entry.RelPath))
 	}
-	printResultGroups("删除明细", []resultGroup{
-		{"成功", okList},
+	printResults("删除明细", []resultGroup{
+		{"删除", okList},
 		{"失败", failList},
 	})
 	if err := encryptBook(mainBook, mainPwd, bookPath); err != nil {
@@ -1662,7 +1662,7 @@ func doSync() {
 	for _, resultItem := range results {
 		item := resultItem.sync
 		if resultItem.err != nil {
-			failList = append(failList, fmt.Sprintf("[失败] %s：%v", item.rel, resultItem.err))
+			failList = append(failList, fmt.Sprintf("%s：%v", item.rel, resultItem.err))
 			continue
 		}
 		if dstEntry := findEntryByRelPath(dstBook, item.rel); dstEntry != nil {
@@ -1677,15 +1677,15 @@ func doSync() {
 		}
 		if item.isAdd {
 			dstBook[item.blobID] = resultItem.entry
-			addList = append(addList, fmt.Sprintf("[新增] %s ok", item.rel))
+			addList = append(addList, fmt.Sprintf("%s ok", item.rel))
 		} else {
 			dstBook[item.blobID] = resultItem.entry
-			updateList = append(updateList, fmt.Sprintf("[更新] %s ok", item.rel))
+			updateList = append(updateList, fmt.Sprintf("%s ok", item.rel))
 		}
 	}
 
 	procEndTime := time.Now()
-	printResultGroups("仓库同步结果", []resultGroup{
+	printResults("仓库同步结果", []resultGroup{
 		{"更新", updateList},
 		{"新增", addList},
 		{"失败", failList},
@@ -1801,12 +1801,12 @@ func doCleanRepo() {
 			for _, fp := range orphanDiskFiles {
 				err := os.Remove(fp)
 				if err != nil {
-					delFail = append(delFail, fmt.Sprintf("[失败] %s %v", fp, err))
+					delFail = append(delFail, fmt.Sprintf("%s：%v", fp, err))
 				} else {
-					delOk = append(delOk, fmt.Sprintf("[成功] %s", fp))
+					delOk = append(delOk, fp)
 				}
 			}
-			printResultGroups("删除结果", []resultGroup{
+			printResults("孤儿文件，删除结果", []resultGroup{
 				{"成功", delOk},
 				{"失败", delFail},
 			})
@@ -1819,20 +1819,23 @@ func doCleanRepo() {
 		}
 		ans, err := readPrompt(fmt.Sprintf("\n共 %d 条，确认删除记录？(y/n): ", len(orphanRecords)))
 		if err == nil && strings.ToLower(strings.TrimSpace(ans)) == "y" {
-			var recOk int
+			var delOk []string
 			for _, it := range orphanRecords {
 				entry, has := mainBook[it.bid]
 				if has {
 					wipeBytes(entry.FEK)
 					delete(mainBook, it.bid)
-					recOk++
+					delOk = append(delOk, entry.RelPath)
 				}
 			}
-			if recOk > 0 {
+			if len(delOk) > 0 {
 				if err := encryptBook(mainBook, mainPwd, bookPath); err != nil {
 					fmt.Printf("\n保存密码本失败: %v\n", err)
 				}
 			}
+			printResults("孤儿记录，删除结果", []resultGroup{
+				{"成功", delOk},
+			})
 		}
 	}
 	subEnts, _ := os.ReadDir(blobDir)
@@ -1857,7 +1860,7 @@ type resultGroup struct {
 	lines []string
 }
 
-func printResultGroups(heading string, groups []resultGroup) {
+func printResults(heading string, groups []resultGroup) {
 	fmt.Printf("\n========== %s ==========\n", heading)
 	first := true
 	for _, g := range groups {
@@ -1867,9 +1870,8 @@ func printResultGroups(heading string, groups []resultGroup) {
 		if !first {
 			fmt.Println()
 		}
-		fmt.Printf("【%s】\n", g.title)
 		for i, s := range g.lines {
-			fmt.Printf("[%d] %s\n", i+1, s)
+			fmt.Printf("[%d][%s] %s\n", i+1, g.title, s)
 		}
 		first = false
 	}
