@@ -37,6 +37,7 @@ const (
 	blobFolder  = "blob"
 	blockSuffix = ".ge"
 	bookSuffix  = ".gs"
+	lockSuffix  = ".lock"
 	fekLen      = 32
 	saltLen     = 16
 	nonceLen    = 12 // 密码本，blob都用这个配置
@@ -52,14 +53,18 @@ var (
 	mainPwd          []byte
 	mainBook         PasswordBook
 	defaultBookName  = "book" + bookSuffix
-	lineReader       = bufio.NewReader(os.Stdin)
-	bufPool          = sync.Pool{New: func() any { return make([]byte, blockSize) }}
-	taskChan         chan *Task
-	taskWG           sync.WaitGroup
-	taskProgress     *TaskProgress
-	workerPoolSize   int
 	wipeFreeTempName = ".gsto_wipe_free_tmp"
-	skipSystemNames  = map[string]bool{
+
+	lockFile    string
+	dstLockFile string
+
+	lineReader      = bufio.NewReader(os.Stdin)
+	bufPool         = sync.Pool{New: func() any { return make([]byte, blockSize) }}
+	taskChan        chan *Task
+	taskWG          sync.WaitGroup
+	taskProgress    *TaskProgress
+	workerPoolSize  int
+	skipSystemNames = map[string]bool{
 		// windows
 		"$recycle.bin":              true,
 		"system volume information": true,
@@ -139,6 +144,48 @@ func (b *BookEntry) clone() *BookEntry {
 }
 
 type PasswordBook map[string]*BookEntry
+
+func createRepoLock(repoAbs string) string {
+	b := make([]byte, 4)
+	_, err := rand.Read(b)
+	if err != nil {
+		return ""
+	}
+	for i := range 4 {
+		b[i] = b[i]%10 + '0'
+	}
+
+	lockPath := filepath.Join(repoAbs, string(b)+lockSuffix)
+	f, err := os.Create(lockPath)
+	if err != nil {
+		return ""
+	}
+	f.Close()
+	return lockPath
+}
+
+func removeRepoLock(lockPath string) {
+	if lockPath == "" {
+		return
+	}
+	err := os.Remove(lockPath)
+	if err != nil {
+		fmt.Println("删除锁失败：", err)
+	}
+}
+
+func isRepoLocked(repoDir string) bool {
+	entries, err := os.ReadDir(repoDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), lockSuffix) {
+			return true
+		}
+	}
+	return false
+}
 
 func getDiskFree(dir string) (freeBytes uint64, totalBytes uint64, err error) {
 	abs, err := filepath.Abs(dir)
@@ -353,19 +400,6 @@ func hasAnyBook(repoDir string) (bool, error) {
 		return false, err
 	}
 	return len(list) > 0, nil
-}
-
-func detectWorkDir(baseDir string) error {
-	absPath, err := filepath.Abs(baseDir)
-	if err != nil {
-		return err
-	}
-	if err := os.Chdir(absPath); err != nil {
-		return fmt.Errorf("切换工作目录失败: %w", err)
-	}
-	workDir = absPath
-	repoDir, _, blobDir = repoPaths(workDir)
-	return nil
 }
 
 func setFileMeta(path string, meta *FileMeta) {
@@ -668,22 +702,6 @@ func decryptBook(password []byte, inPath string) (PasswordBook, error) {
 	return book, nil
 }
 
-func initRepo(base string, pwd []byte) (PasswordBook, error) {
-	newRepoAbs, _, newBlobDir := repoPaths(base)
-	if err := os.MkdirAll(newRepoAbs, 0755); err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(newBlobDir, 0755); err != nil {
-		return nil, err
-	}
-	bk := make(PasswordBook)
-	targetBook := filepath.Join(newRepoAbs, defaultBookName)
-	if err := encryptBook(bk, pwd, targetBook); err != nil {
-		return nil, err
-	}
-	return bk, nil
-}
-
 func saveMainBook() error {
 	return encryptBook(mainBook, mainPwd, bookPath)
 }
@@ -723,22 +741,21 @@ func readNewPassword() ([]byte, error) {
 	return nil, errors.New("两次输入密码不一致！")
 }
 
-func unlockRepoAt(repoRoot string) (PasswordBook, []byte, string, error) {
-	repoAbs, _, _ := repoPaths(repoRoot)
-	selected, err := selectBookFile(repoAbs)
-	if err != nil || selected == "" {
+func unlockRepoAt(repoDir string) (PasswordBook, []byte, string, error) {
+	bookPath, err := selectBookFile(repoDir)
+	if err != nil || bookPath == "" {
 		return nil, nil, "", err
 	}
-	fmt.Printf("密码本：%s\n", selected)
-	p, err := readPassword("请输入密码：")
+	fmt.Printf("密码本：%s\n", bookPath)
+	pwd, err := readPassword("请输入密码：")
 	if err != nil {
 		return nil, nil, "", err
 	}
-	b, err := decryptBook(p, selected)
+	book, err := decryptBook(pwd, bookPath)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	return b, p, selected, nil
+	return book, pwd, bookPath, nil
 }
 
 func findEntryByRelPath(book PasswordBook, relPath string) *BookEntry {
@@ -1510,54 +1527,68 @@ type SyncItem struct {
 }
 
 func doSync() {
-	targetDir, err := readPrompt("输入目标仓库根目录：")
-	if err != nil || targetDir == "" {
+	dstDir, err := readPrompt("输入目标仓库根目录：")
+	if err != nil || dstDir == "" {
 		return
 	}
-	targetAbs, err := filepath.Abs(targetDir)
+	dstAbs, err := filepath.Abs(dstDir)
 	if err != nil {
 		fmt.Printf("\n解析目录失败：%v\n", err)
 		return
 	}
-	targetRepoAbs, _, _ := repoPaths(targetAbs)
-	hasBook, err := hasAnyBook(targetRepoAbs)
+	dstRepoDir, dstBookPath, dstBlobDir := repoPaths(dstAbs)
+	hasBook, err := hasAnyBook(dstRepoDir)
 	if err != nil {
 		fmt.Printf("\n扫描目标目录失败：%v\n", err)
 		return
 	}
-	var dstBook PasswordBook
+	var dstBook = make(PasswordBook)
 	var dstPwd []byte
-	var dstBookPath string
-	var dstBlobDir string
+	defer func() {
+		removeRepoLock(dstLockFile)
+		dstLockFile = ""
+		wipeBytes(dstPwd)
+		destroyBook(dstBook)
+	}()
 	if !hasBook {
 		confirmAnswer, err := readPrompt("目标目录无仓库，是否创建？(y/n)：")
 		if err != nil || strings.ToLower(confirmAnswer) != "y" {
 			fmt.Println("取消同步")
 			return
 		}
+		if err := os.MkdirAll(dstRepoDir, 0755); err != nil {
+			fmt.Println("初始化失败：", err)
+			return
+		}
+		if err := os.MkdirAll(dstBlobDir, 0755); err != nil {
+			fmt.Println("初始化失败：", err)
+			return
+		}
+		dstLockFile = createRepoLock(dstRepoDir)
 		pwd, err := readNewPassword()
 		if err != nil {
 			fmt.Println(err)
 			return
 		}
-		bk, err := initRepo(targetAbs, pwd)
-		if err != nil {
-			fmt.Printf("\n创建仓库失败：%v\n", err)
+		if err := encryptBook(dstBook, pwd, dstBookPath); err != nil {
+			fmt.Println("创建仓库失败：", err)
 			return
 		}
-		dstBook = bk
 		dstPwd = pwd
-		_, dstBookPath, dstBlobDir = repoPaths(targetAbs)
 	} else {
-		b, p, selectedBookPath, err := unlockRepoAt(targetAbs)
+		if isRepoLocked(dstRepoDir) {
+			fmt.Println("仓库已锁定")
+			return
+		}
+		dstLockFile = createRepoLock(dstRepoDir)
+		book, pwd, bp, err := unlockRepoAt(dstRepoDir)
 		if err != nil {
 			fmt.Printf("\n打开仓库失败：%v\n", err)
 			return
 		}
-		dstBook = b
-		dstPwd = p
-		dstBookPath = selectedBookPath
-		_, _, dstBlobDir = repoPaths(targetAbs)
+		dstBook = book
+		dstBookPath = bp
+		dstPwd = pwd
 	}
 	var tasks []*Task
 	var updateItemList, addItemList []*SyncItem
@@ -1592,8 +1623,6 @@ func doSync() {
 	skippedCnt := len(mainBook) - len(itemList)
 	if len(itemList) == 0 {
 		fmt.Println("没有需要同步的文件。")
-		wipeBytes(dstPwd)
-		destroyBook(dstBook)
 		return
 	}
 
@@ -1620,8 +1649,6 @@ func doSync() {
 	confirm, err := readPrompt("确认同步？(y/n)：")
 	if err != nil || strings.ToLower(confirm) != "y" {
 		fmt.Println("已取消同步。")
-		wipeBytes(dstPwd)
-		destroyBook(dstBook)
 		return
 	}
 	procStartTime := time.Now()
@@ -1668,6 +1695,7 @@ func doSync() {
 			wipeBytes(srcEntry.FEK)
 		}
 	}
+	var removeCnt int
 	if len(toRemove) > 0 {
 		fmt.Printf("\n目标仓库存在 %d 条源仓库没有的记录：\n", len(toRemove))
 		for _, rel := range toRemove {
@@ -1687,21 +1715,20 @@ func doSync() {
 				}
 				delete(dstBook, entry.BlobID)
 				fmt.Printf("[移除] %s\n", rel)
+				removeCnt++
 			}
 		} else {
 			fmt.Println("跳过移除远端多余条目！")
 		}
 	}
 	err = encryptBook(dstBook, dstPwd, dstBookPath)
-	wipeBytes(dstPwd)
-	destroyBook(dstBook)
 	if err != nil {
 		fmt.Printf("\n保存目标仓库失败：%v\n", err)
 		return
 	}
 	fmt.Printf("\n同步完成，耗时：%v\n新增：%d 更新：%d 跳过：%d 失败：%d 移除：%d\n",
 		procEndTime.Sub(procStartTime), len(addList), len(updateList),
-		skippedCnt, len(failList), len(toRemove))
+		skippedCnt, len(failList), removeCnt)
 }
 
 type orphanRec struct {
@@ -1948,6 +1975,7 @@ func printHelp(exeName string) {
 	fmt.Printf("  %s <DIR>        # 指定仓库所在目录，示例：%s D:\\myrepo\n", exeName, exeName)
 	fmt.Printf("  %s -w <DRIVE>:  # 擦除指定分区空余空间，示例：%s -w E:\n", exeName, exeName)
 	fmt.Printf("  %s -h|--help    # 显示帮助\n", exeName)
+	fmt.Printf("\n提示：若仓库长时间被锁定，可通过手动删除仓库 %s 内所有以 %s 结尾的文件解锁。\n", repoFolder, lockSuffix)
 }
 
 func main() {
@@ -1957,7 +1985,6 @@ func main() {
 		exeName = strings.ToLower(filepath.Base(exePath))
 		skipSystemNames[exeName] = true
 	}
-	var targetWorkDir string
 	switch len(os.Args) {
 	case 1:
 		cwd, err := os.Getwd()
@@ -1965,27 +1992,27 @@ func main() {
 			fmt.Println("获取当前目录失败：", err)
 			return
 		}
-		targetWorkDir = cwd
+		workDir = cwd
 	case 2:
 		arg1 := os.Args[1]
 		if arg1 == "-h" || arg1 == "--help" {
 			printHelp(exeName)
 			return
 		}
-		targetWorkDir = arg1
-		stat, err := os.Stat(targetWorkDir)
+		workDir = arg1
+		stat, err := os.Stat(workDir)
 		if err != nil {
 			if os.IsNotExist(err) {
-				fmt.Printf("目录 %q 不存在\n", targetWorkDir)
+				fmt.Printf("目录 %q 不存在\n", workDir)
 			} else if os.IsPermission(err) {
-				fmt.Printf("目录 %q 无访问权限\n", targetWorkDir)
+				fmt.Printf("目录 %q 无访问权限\n", workDir)
 			} else {
-				fmt.Printf("目录 %q 访问失败：%v\n", targetWorkDir, err)
+				fmt.Printf("目录 %q 访问失败：%v\n", workDir, err)
 			}
 			return
 		}
 		if !stat.IsDir() {
-			fmt.Printf("%q 不是目录\n", targetWorkDir)
+			fmt.Printf("%q 不是目录\n", workDir)
 			return
 		}
 	case 3:
@@ -2000,10 +2027,16 @@ func main() {
 		printHelp(exeName)
 		return
 	}
-	if err := detectWorkDir(targetWorkDir); err != nil {
-		fmt.Println("初始化工作目录失败：", err)
+	absPath, err := filepath.Abs(workDir)
+	if err != nil {
+		fmt.Printf("扫描仓库失败：%s\n", err.Error())
 		return
 	}
+	workDir = absPath
+	if err := os.Chdir(workDir); err != nil {
+		fmt.Printf("切换工作目录失败：%s\n", err.Error())
+	}
+	repoDir, bookPath, blobDir = repoPaths(workDir)
 	workerPoolSize = max(runtime.NumCPU()*2, 2)
 	taskProgress = &TaskProgress{}
 	taskChan = make(chan *Task, workerPoolSize)
@@ -2015,6 +2048,23 @@ func main() {
 		fmt.Println("扫描仓库失败：", err)
 		return
 	}
+	ctx, sigStop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer sigStop()
+	go func() {
+		<-ctx.Done()
+		time.Sleep(200 * time.Millisecond)
+		fmt.Println("\n\n收到中断信号，正在退出...")
+		removeRepoLock(lockFile)
+		removeRepoLock(dstLockFile)
+		os.Exit(1)
+	}()
+	defer func() {
+		removeRepoLock(lockFile)
+		close(taskChan)
+		destroyMainBook()
+		wipeBytes(mainPwd)
+		mainPwd = nil
+	}()
 	if !hasBook {
 		showInitPrompt()
 		ans, err := readPrompt("")
@@ -2030,19 +2080,19 @@ func main() {
 			fmt.Println("初始化失败：", err)
 			return
 		}
-		p, err := readNewPassword()
+		lockFile = createRepoLock(repoDir)
+		pwd, err := readNewPassword()
 		if err != nil {
 			fmt.Println(err)
 			return
 		}
-		book, err := initRepo(workDir, p)
-		if err != nil {
+		mainBook = make(PasswordBook)
+		bookPath := filepath.Join(repoDir, defaultBookName)
+		if err := encryptBook(mainBook, pwd, bookPath); err != nil {
 			fmt.Println("初始化失败：", err)
 			return
 		}
-		mainPwd = p
-		mainBook = book
-		bookPath = filepath.Join(repoDir, defaultBookName)
+		mainPwd = pwd
 		if err := saveMainBook(); err != nil {
 			fmt.Println("保存失败：", err)
 			return
@@ -2050,14 +2100,19 @@ func main() {
 		fmt.Println("仓库初始化完成")
 	} else {
 		showTitle()
-		b, p, selectedPath, err := unlockRepoAt(workDir)
+		if isRepoLocked(repoDir) {
+			fmt.Println("仓库已锁定")
+			return
+		}
+		lockFile = createRepoLock(repoDir)
+		book, pwd, bp, err := unlockRepoAt(repoDir)
 		if err != nil {
 			fmt.Println("解锁失败：", err)
 			return
 		}
-		mainBook = b
-		mainPwd = p
-		bookPath = selectedPath
+		mainBook = book
+		mainPwd = pwd
+		bookPath = bp
 	}
 	mainMenu := []menuItem{
 		{label: "文件列表", action: doList},
@@ -2100,9 +2155,4 @@ menuLoop:
 		}
 		mainMenu[sel-1].action()
 	}
-
-	close(taskChan)
-	destroyMainBook()
-	wipeBytes(mainPwd)
-	mainPwd = nil
 }
