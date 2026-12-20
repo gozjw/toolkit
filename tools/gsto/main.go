@@ -1103,7 +1103,7 @@ func doList() {
 		fmt.Println("仓库暂无数据")
 		return
 	}
-	patternInput, err := readPrompt("通配符过滤（*;doc/*;*.pdf）：")
+	patternInput, err := readPrompt("通配符匹配（*;doc/*;*.pdf）：")
 	if err != nil {
 		return
 	}
@@ -1182,7 +1182,7 @@ type encryptItem struct {
 }
 
 func doEncrypt() {
-	patternInput, err := readPrompt("通配符过滤（cs/*;*.txt）：")
+	patternInput, err := readPrompt("通配符匹配（cs/*;*.txt）：")
 	if err != nil || patternInput == "" {
 		return
 	}
@@ -1231,7 +1231,7 @@ func doEncrypt() {
 	itemList := append(updateGroup, addGroup...)
 
 	if len(itemList) == 0 {
-		fmt.Println("匹配的本地文件均无需变更，无新增/更新任务")
+		fmt.Println("匹配的本地文件均无变更，无需新增或更新！")
 		return
 	}
 
@@ -1319,7 +1319,7 @@ func doDecrypt() {
 		fmt.Println("仓库暂无数据")
 		return
 	}
-	patternInput, err := readPrompt("通配符过滤（cs/*;*.txt）：")
+	patternInput, err := readPrompt("通配符匹配（cs/*;*.txt）：")
 	if err != nil || patternInput == "" {
 		return
 	}
@@ -1384,7 +1384,7 @@ func doDelete() {
 		fmt.Println("仓库暂无数据")
 		return
 	}
-	patternInput, err := readPrompt("通配符过滤（cs/*;*.txt）：")
+	patternInput, err := readPrompt("通配符匹配（cs/*;*.txt）：")
 	if err != nil || patternInput == "" {
 		return
 	}
