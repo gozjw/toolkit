@@ -86,16 +86,16 @@ const (
 )
 
 type Task struct {
-	typ     TaskType
-	entry   *BookEntry
-	srcBlob string
-	dstBlob string
-	result  *TaskResult
+	typ    TaskType
+	entry  *BookEntry
+	sync   *SyncItem
+	result *TaskResult
 }
 
 type TaskResult struct {
 	typ   TaskType
 	entry *BookEntry
+	sync  *SyncItem
 	isAdd bool
 	err   error
 }
@@ -104,7 +104,6 @@ type SyncResult struct {
 	addList    []string
 	updateList []string
 	failList   []string
-	toRemove   []string
 	skipped    int
 }
 
@@ -121,7 +120,25 @@ type BookEntry struct {
 	Size    int64     `json:"size"`
 }
 
-type PasswordBook map[string]BookEntry
+func (b *BookEntry) clone() *BookEntry {
+	if b == nil {
+		return nil
+	}
+	dst := &BookEntry{
+		BlobID:  b.BlobID,
+		RelPath: b.RelPath,
+		Size:    b.Size,
+	}
+	dst.FEK = make([]byte, len(b.FEK))
+	copy(dst.FEK, b.FEK)
+	if b.Meta != nil {
+		metaCopy := *b.Meta
+		dst.Meta = &metaCopy
+	}
+	return dst
+}
+
+type PasswordBook map[string]*BookEntry
 
 func getDiskFree(dir string) (freeBytes uint64, totalBytes uint64, err error) {
 	abs, err := filepath.Abs(dir)
@@ -460,7 +477,7 @@ func matchBookMultiPattern(book PasswordBook, patterns []string) ([]*BookEntry, 
 	res := make([]*BookEntry, 0, len(pathSet))
 	for blobID := range pathSet {
 		entry := book[blobID]
-		res = append(res, &entry)
+		res = append(res, entry)
 	}
 	sort.Slice(res, func(p, q int) bool {
 		return naturalLess(res[p].RelPath, res[q].RelPath)
@@ -727,8 +744,7 @@ func unlockRepoAt(repoRoot string) (PasswordBook, []byte, string, error) {
 func findEntryByRelPath(book PasswordBook, relPath string) *BookEntry {
 	for _, entry := range book {
 		if entry.RelPath == relPath {
-			copyEntry := entry
-			return &copyEntry
+			return entry.clone()
 		}
 	}
 	return nil
@@ -946,6 +962,10 @@ func copyBlob(srcBlob, dstBlob string) error {
 		return err
 	}
 	defer in.Close()
+	err = os.MkdirAll(filepath.Dir(dstBlob), 0755)
+	if err != nil {
+		return err
+	}
 	out, err := os.Create(dstBlob)
 	if err != nil {
 		return err
@@ -969,7 +989,8 @@ func doTask(task *Task) {
 	case TaskDelete:
 		taskResult.err = os.Remove(blobIDToBlobPath(blobDir, task.entry.BlobID))
 	case TaskCopyBlob:
-		taskResult.err = copyBlob(task.srcBlob, task.dstBlob)
+		taskResult.err = copyBlob(task.sync.srcBlob, task.sync.dstBlob)
+		taskResult.sync = task.sync
 	}
 	task.result = &taskResult
 	taskProgress.OneDone()
@@ -1052,85 +1073,6 @@ func submitTasks(tasks []*Task) []*TaskResult {
 		}
 	}
 	return results
-}
-
-type syncWorkItem struct {
-	rel    string
-	srcEnt BookEntry
-}
-
-func syncBookToOther(srcBook, dstBook PasswordBook, srcBlobDir, dstBlobDir string) SyncResult {
-	var syncWorkItemList []syncWorkItem
-	var tasks []*Task
-	for _, srcEntry := range srcBook {
-		dstEntry := findEntryByRelPath(dstBook, srcEntry.RelPath)
-		if dstEntry != nil && dstEntry.Meta != nil && srcEntry.Meta != nil &&
-			dstEntry.Meta.MTime.Equal(srcEntry.Meta.MTime) &&
-			dstEntry.Size == srcEntry.Size {
-			continue
-		}
-		_ = ensureBlobDirByID(dstBlobDir, srcEntry.BlobID)
-		syncWorkItemList = append(syncWorkItemList, syncWorkItem{rel: srcEntry.RelPath, srcEnt: srcEntry})
-		tasks = append(tasks, &Task{
-			typ:     TaskCopyBlob,
-			srcBlob: blobIDToBlobPath(srcBlobDir, srcEntry.BlobID),
-			dstBlob: blobIDToBlobPath(dstBlobDir, srcEntry.BlobID),
-		})
-	}
-	fmt.Printf("正在执行 %d 个同步任务，请勿关闭...\n", len(tasks))
-	results := submitTasks(tasks)
-	var addList, updateList, failList []string
-	for idx, resultItem := range results {
-		workItem := syncWorkItemList[idx]
-		if resultItem.err != nil {
-			failList = append(failList, fmt.Sprintf("[失败] %s：%v", workItem.rel, resultItem.err))
-			continue
-		}
-		if dstEntry := findEntryByRelPath(dstBook, workItem.rel); dstEntry != nil {
-			if dstEntry.BlobID != workItem.srcEnt.BlobID {
-				_ = os.Remove(blobIDToBlobPath(dstBlobDir, dstEntry.BlobID))
-				delete(dstBook, dstEntry.BlobID)
-			}
-			dstBook[workItem.srcEnt.BlobID] = workItem.srcEnt
-			updateList = append(updateList, fmt.Sprintf("[更新] %s ok", workItem.rel))
-		} else {
-			dstBook[workItem.srcEnt.BlobID] = workItem.srcEnt
-			addList = append(addList, fmt.Sprintf("[新增] %s ok", workItem.rel))
-		}
-	}
-	var toRemove []string
-	for _, entry := range dstBook {
-		if findEntryByRelPath(srcBook, entry.RelPath) == nil {
-			toRemove = append(toRemove, entry.RelPath)
-		}
-	}
-	if len(toRemove) > 0 {
-		fmt.Printf("\n目标仓库存在 %d 条源仓库没有的记录：\n", len(toRemove))
-		for _, rel := range toRemove {
-			fmt.Println(" - " + rel)
-		}
-		confirmAnswer, err := readPrompt("是否删除这些条目？(y/n)：")
-		if err == nil && strings.ToLower(confirmAnswer) == "y" {
-			for _, rel := range toRemove {
-				entry := findEntryByRelPath(dstBook, rel)
-				if entry == nil {
-					continue
-				}
-				_ = os.Remove(blobIDToBlobPath(dstBlobDir, entry.BlobID))
-				delete(dstBook, entry.BlobID)
-				fmt.Printf("[移除] %s\n", rel)
-			}
-		} else {
-			fmt.Println("跳过删除远端多余条目！")
-		}
-	}
-	return SyncResult{
-		addList:    addList,
-		updateList: updateList,
-		failList:   failList,
-		toRemove:   toRemove,
-		skipped:    len(srcBook) - len(syncWorkItemList),
-	}
 }
 
 type listItem struct {
@@ -1331,7 +1273,10 @@ func doEncrypt() {
 			continue
 		}
 		newEntry := resultItem.entry
-		mainBook[newEntry.BlobID] = *newEntry
+		if oldEntry, ok := mainBook[newEntry.BlobID]; ok {
+			wipeBytes(oldEntry.FEK)
+		}
+		mainBook[newEntry.BlobID] = newEntry
 		if resultItem.isAdd {
 			addList = append(addList, fmt.Sprintf("[新增] %s ok", newEntry.RelPath))
 		} else {
@@ -1471,10 +1416,8 @@ func doDelete() {
 				resultItem.entry.RelPath, resultItem.err))
 			continue
 		}
-		if entry, has := mainBook[resultItem.entry.BlobID]; has {
-			wipeBytes(entry.FEK)
-			delete(mainBook, resultItem.entry.BlobID)
-		}
+		wipeBytes(resultItem.entry.FEK)
+		delete(mainBook, resultItem.entry.BlobID)
 		okList = append(okList, fmt.Sprintf("[删除] %s ok", resultItem.entry.RelPath))
 	}
 	printResultGroups("删除明细", []resultGroup{
@@ -1558,6 +1501,14 @@ func doRenameBook() {
 	fmt.Println("重命名成功。")
 }
 
+type SyncItem struct {
+	blobID  string
+	rel     string
+	isAdd   bool
+	srcBlob string
+	dstBlob string
+}
+
 func doSync() {
 	targetDir, err := readPrompt("输入目标仓库根目录：")
 	if err != nil || targetDir == "" {
@@ -1608,7 +1559,8 @@ func doSync() {
 		dstBookPath = selectedBookPath
 		_, _, dstBlobDir = repoPaths(targetAbs)
 	}
-	var syncWorkItemList []syncWorkItem
+	var tasks []*Task
+	var updateItemList, addItemList []*SyncItem
 	for _, srcEntry := range mainBook {
 		dstEntry := findEntryByRelPath(dstBook, srcEntry.RelPath)
 		if dstEntry != nil && dstEntry.Meta != nil && srcEntry.Meta != nil &&
@@ -1616,21 +1568,55 @@ func doSync() {
 			dstEntry.Size == srcEntry.Size {
 			continue
 		}
-		syncWorkItemList = append(syncWorkItemList, syncWorkItem{
-			rel:    srcEntry.RelPath,
-			srcEnt: srcEntry,
+		item := &SyncItem{
+			blobID:  srcEntry.BlobID,
+			rel:     srcEntry.RelPath,
+			srcBlob: blobIDToBlobPath(blobDir, srcEntry.BlobID),
+			dstBlob: blobIDToBlobPath(dstBlobDir, srcEntry.BlobID),
+		}
+		if dstEntry != nil {
+			updateItemList = append(updateItemList, item)
+			wipeBytes(dstEntry.FEK)
+		} else {
+			item.isAdd = true
+			addItemList = append(addItemList, item)
+		}
+		tasks = append(tasks, &Task{
+			typ:   TaskCopyBlob,
+			entry: srcEntry.clone(),
+			sync:  item,
 		})
 	}
-	skippedCnt := len(mainBook) - len(syncWorkItemList)
-	fmt.Printf("\n========== 预检查结果 ==========\n")
-	fmt.Printf("待同步数量：%d\n", len(syncWorkItemList))
-	fmt.Printf("跳过数量：%d\n\n", skippedCnt)
-	if len(syncWorkItemList) == 0 {
+
+	itemList := append(updateItemList, addItemList...)
+	skippedCnt := len(mainBook) - len(itemList)
+	if len(itemList) == 0 {
 		fmt.Println("没有需要同步的文件。")
 		wipeBytes(dstPwd)
 		destroyBook(dstBook)
 		return
 	}
+
+	fmt.Printf("\n========== 预检查结果 ==========\n")
+	fmt.Printf("待同步数量：%d （更新：%d，新增：%d）\n",
+		len(itemList), len(updateItemList), len(addItemList))
+
+	fmt.Println("\n待同步文件列表：")
+	if len(updateItemList) > 0 {
+		for i, item := range updateItemList {
+			fmt.Printf("[%d][更新] %s\n", i+1, item.rel)
+		}
+	}
+	if len(addItemList) > 0 {
+		if len(updateItemList) > 0 {
+			fmt.Println()
+		}
+		for i, item := range addItemList {
+			fmt.Printf("[%d][新增] %s\n", i+1, item.rel)
+		}
+	}
+	fmt.Println()
+
 	confirm, err := readPrompt("确认同步？(y/n)：")
 	if err != nil || strings.ToLower(confirm) != "y" {
 		fmt.Println("已取消同步。")
@@ -1639,7 +1625,73 @@ func doSync() {
 		return
 	}
 	procStartTime := time.Now()
-	syncRes := syncBookToOther(mainBook, dstBook, blobDir, dstBlobDir)
+	fmt.Printf("正在执行 %d 个同步任务，请勿关闭...\n", len(tasks))
+	results := submitTasks(tasks)
+	var addList, updateList, failList []string
+	for _, resultItem := range results {
+		item := resultItem.sync
+		if resultItem.err != nil {
+			failList = append(failList, fmt.Sprintf("[失败] %s：%v", item.rel, resultItem.err))
+			continue
+		}
+		if dstEntry := findEntryByRelPath(dstBook, item.rel); dstEntry != nil {
+			wipeBytes(dstEntry.FEK)
+			if dstEntry.BlobID != item.blobID {
+				_ = os.Remove(blobIDToBlobPath(dstBlobDir, dstEntry.BlobID))
+				if orig, ok := dstBook[dstEntry.BlobID]; ok {
+					wipeBytes(orig.FEK)
+				}
+			}
+			delete(dstBook, dstEntry.BlobID)
+		}
+		if item.isAdd {
+			dstBook[item.blobID] = resultItem.entry
+			addList = append(addList, fmt.Sprintf("[新增] %s ok", item.rel))
+		} else {
+			dstBook[item.blobID] = resultItem.entry
+			updateList = append(updateList, fmt.Sprintf("[更新] %s ok", item.rel))
+		}
+	}
+
+	procEndTime := time.Now()
+	printResultGroups("仓库同步结果", []resultGroup{
+		{"更新", updateList},
+		{"新增", addList},
+		{"失败", failList},
+	})
+	var toRemove []string
+	for _, entry := range dstBook {
+		srcEntry := findEntryByRelPath(mainBook, entry.RelPath)
+		if srcEntry == nil {
+			toRemove = append(toRemove, entry.RelPath)
+		} else {
+			wipeBytes(srcEntry.FEK)
+		}
+	}
+	if len(toRemove) > 0 {
+		fmt.Printf("\n目标仓库存在 %d 条源仓库没有的记录：\n", len(toRemove))
+		for _, rel := range toRemove {
+			fmt.Println(" - " + rel)
+		}
+		confirmAnswer, err := readPrompt("是否移除这些条目？(y/n)：")
+		if err == nil && strings.ToLower(confirmAnswer) == "y" {
+			for _, rel := range toRemove {
+				entry := findEntryByRelPath(dstBook, rel)
+				if entry == nil {
+					continue
+				}
+				wipeBytes(entry.FEK)
+				_ = os.Remove(blobIDToBlobPath(dstBlobDir, entry.BlobID))
+				if orig, ok := dstBook[entry.BlobID]; ok {
+					wipeBytes(orig.FEK)
+				}
+				delete(dstBook, entry.BlobID)
+				fmt.Printf("[移除] %s\n", rel)
+			}
+		} else {
+			fmt.Println("跳过移除远端多余条目！")
+		}
+	}
 	err = encryptBook(dstBook, dstPwd, dstBookPath)
 	wipeBytes(dstPwd)
 	destroyBook(dstBook)
@@ -1647,14 +1699,9 @@ func doSync() {
 		fmt.Printf("\n保存目标仓库失败：%v\n", err)
 		return
 	}
-	printResultGroups("同步拷贝明细", []resultGroup{
-		{"新增", syncRes.addList},
-		{"更新", syncRes.updateList},
-		{"失败", syncRes.failList},
-	})
-	fmt.Printf("\n同步完成，耗时：%v\n新增：%d 更新：%d 跳过：%d 失败：%d 待移除：%d\n",
-		time.Since(procStartTime), len(syncRes.addList), len(syncRes.updateList),
-		syncRes.skipped, len(syncRes.failList), len(syncRes.toRemove))
+	fmt.Printf("\n同步完成，耗时：%v\n新增：%d 更新：%d 跳过：%d 失败：%d 移除：%d\n",
+		procEndTime.Sub(procStartTime), len(addList), len(updateList),
+		skippedCnt, len(failList), len(toRemove))
 }
 
 type orphanRec struct {
