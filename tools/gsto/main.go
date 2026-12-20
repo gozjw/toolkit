@@ -1971,7 +1971,7 @@ func showInitPrompt() {
 
 func printHelp(exeName string) {
 	fmt.Println("文件加密工具，用法：")
-	fmt.Printf("  %s              # 使用当前目录作为仓库目录\n", exeName)
+	fmt.Printf("  %s              # 使用当前目录作为仓库目录，等于：%s .\n", exeName, exeName)
 	fmt.Printf("  %s <DIR>        # 指定仓库所在目录，示例：%s D:\\myrepo\n", exeName, exeName)
 	fmt.Printf("  %s -w <DRIVE>:  # 擦除指定分区空余空间，示例：%s -w E:\n", exeName, exeName)
 	fmt.Printf("  %s -h|--help    # 显示帮助\n", exeName)
