@@ -1100,9 +1100,8 @@ type listItem struct {
 }
 
 func doList() {
-	empty := len(mainBook) == 0
-	if empty {
-		fmt.Println("仓库暂无数据")
+	if len(mainBook) == 0 {
+		fmt.Println("仓库无数据")
 		return
 	}
 	patternInput, err := readPrompt("通配符匹配（*;doc/*;*.pdf）：")
@@ -1154,7 +1153,7 @@ func doList() {
 
 func doListDir() {
 	if len(mainBook) == 0 {
-		fmt.Println("仓库暂无数据")
+		fmt.Println("仓库无数据")
 		return
 	}
 	pathSet := make(map[string]struct{})
@@ -1164,6 +1163,10 @@ func doListDir() {
 			continue
 		}
 		pathSet[dir] = struct{}{}
+	}
+	if len(pathSet) == 0 {
+		fmt.Println("仓库无目录")
+		return
 	}
 	dirs := make([]string, 0, len(pathSet))
 	for d := range pathSet {
@@ -1808,11 +1811,9 @@ func doCleanRepo() {
 				{"失败", delFail},
 			})
 		}
-	} else {
-		fmt.Println("\n未发现孤儿文件。")
 	}
 	if len(orphanRecords) > 0 {
-		fmt.Println("\n========== 孤儿记录（密码本存在，文件丢失）==========\n", len(orphanRecords))
+		fmt.Println("\n========== 孤儿记录（密码本存在，文件丢失）==========")
 		for i, it := range orphanRecords {
 			fmt.Printf("  [%d] %s\n", i+1, it.relPath)
 		}
@@ -1833,8 +1834,6 @@ func doCleanRepo() {
 				}
 			}
 		}
-	} else {
-		fmt.Println("未发现孤儿记录。")
 	}
 	subEnts, _ := os.ReadDir(blobDir)
 	for _, subEnt := range subEnts {
