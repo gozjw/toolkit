@@ -1977,7 +1977,7 @@ func printHelp(exeName string) {
 	fmt.Printf("  %s <DIR>        # 指定仓库所在目录，示例：%s D:\\myrepo\n", exeName, exeName)
 	fmt.Printf("  %s -w <DRIVE>:  # 擦除指定分区空余空间，示例：%s -w E:\n", exeName, exeName)
 	fmt.Printf("  %s -h|--help    # 显示帮助\n", exeName)
-	fmt.Printf("\n提示：若长时间被锁定，可手动删除 %s 内所有后缀为 %s 的文件解锁。\n", repoFolder, lockSuffix)
+	fmt.Printf("\n提示：若长时间被锁定，可手动删除 %s 内所有后缀为 %s 的文件解锁。\n\n", repoFolder, lockSuffix)
 }
 
 func main() {
