@@ -38,6 +38,7 @@ const (
 	blockSuffix = ".ge"
 	bookSuffix  = ".gs"
 	lockSuffix  = ".lock"
+	ignoreName  = "ignore.txt"
 	fekLen      = 32
 	saltLen     = 16
 	nonceLen    = 12 // 密码本，blob都用这个配置
@@ -46,14 +47,14 @@ const (
 )
 
 var (
-	workDir          string
-	repoDir          string
-	blobDir          string
-	bookPath         string
-	mainPwd          []byte
-	mainBook         PasswordBook
-	defaultBookName  = "book" + bookSuffix
-	wipeFreeTempName = ".gsto_wipe_free_tmp"
+	workDir      string
+	repoDir      string
+	blobDir      string
+	bookPath     string
+	mainPwd      []byte
+	mainBook     PasswordBook
+	defBookName  = "book" + bookSuffix
+	wipeTempName = appName + "_wipe_tmp"
 
 	lockFile    string
 	dstLockFile string
@@ -138,6 +139,46 @@ func (b *BookEntry) clone() *BookEntry {
 
 type PasswordBook map[string]*BookEntry
 
+type Ignore struct {
+	rules []string
+}
+
+func (i *Ignore) isIgnored(relSlash string) bool {
+	for _, pat := range i.rules {
+		m, err := filepath.Match(pat, relSlash)
+		if err != nil {
+			return false
+		}
+		if m {
+			return true
+		}
+	}
+	return false
+}
+
+func loadIgnore(repoAbs string) (Ignore, error) {
+	var ign Ignore
+	ignorePath := filepath.Join(repoAbs, ignoreName)
+	f, err := os.Open(ignorePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ign, nil
+		}
+		return ign, err
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		ign.rules = append(ign.rules, line)
+	}
+	return ign, scanner.Err()
+}
+
 func createRepoLock(repoAbs string) string {
 	b := make([]byte, 4)
 	_, err := rand.Read(b)
@@ -207,7 +248,7 @@ func wipeFree(targetDir string) error {
 		return nil
 	}
 
-	tmpPath := filepath.Join(vol, wipeFreeTempName)
+	tmpPath := filepath.Join(vol, wipeTempName)
 	f, err := os.Create(tmpPath)
 	if err != nil {
 		return fmt.Errorf("创建临时填充文件失败: %w", err)
@@ -330,7 +371,7 @@ func ensureBlobDirByID(baseDir, blobID string) error {
 
 func repoPaths(base string) (abs, book, blob string) {
 	abs = filepath.Join(base, repoFolder)
-	book = filepath.Join(abs, defaultBookName)
+	book = filepath.Join(abs, defBookName)
 	blob = filepath.Join(abs, blobFolder)
 	return
 }
@@ -347,7 +388,7 @@ func findBookFile(repoDir string) (list []string, err error) {
 		if e.IsDir() {
 			continue
 		}
-		if e.Name() == defaultBookName {
+		if e.Name() == defBookName {
 			return []string{filepath.Join(repoDir, e.Name())}, nil
 		}
 		if filepath.Ext(e.Name()) == bookSuffix {
@@ -516,7 +557,13 @@ func matchBookMultiPattern(book PasswordBook, patterns []string) ([]*BookEntry, 
 func scanLocalGlob(patterns []string) ([]string, error) {
 	start := time.Now()
 	pathSet := make(map[string]struct{})
-	err := filepath.Walk(workDir, func(p string, info os.FileInfo, err error) error {
+
+	ign, err := loadIgnore(repoDir)
+	if err != nil {
+		return nil, fmt.Errorf("读取ignore.txt失败: %w", err)
+	}
+
+	err = filepath.Walk(workDir, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return nil
 		}
@@ -537,6 +584,11 @@ func scanLocalGlob(patterns []string) ([]string, error) {
 			return nil
 		}
 		relSlash := filepath.ToSlash(rel)
+
+		if ign.isIgnored(relSlash) {
+			return nil
+		}
+
 		m, err := matchAnyPattern(relSlash, patterns)
 		if err != nil {
 			return err
@@ -1972,7 +2024,8 @@ func printHelp(exeName string) {
 	fmt.Printf("  %s <DIR>        # 指定仓库所在目录，示例：%s D:\\myrepo\n", exeName, exeName)
 	fmt.Printf("  %s -w <DRIVE>:  # 擦除指定分区空余空间，示例：%s -w E:\n", exeName, exeName)
 	fmt.Printf("  %s -h|--help    # 显示帮助\n", exeName)
-	fmt.Printf("\n提示：若长时间被锁定，可手动删除 %s 内所有后缀为 %s 的文件解锁。\n\n", repoFolder, lockSuffix)
+	fmt.Printf("\n提示：可编辑 %s/%s 添加忽略规则，#开头为注释\n", repoFolder, ignoreName)
+	fmt.Printf("提示：可手动删除 %s 内所有后缀为 %s 的文件解锁仓库\n\n", repoFolder, lockSuffix)
 }
 
 func main() {
@@ -2033,8 +2086,8 @@ func main() {
 	if err := os.Chdir(workDir); err != nil {
 		fmt.Printf("切换工作目录失败：%s\n", err.Error())
 	}
-	var defaultBookPath string
-	repoDir, defaultBookPath, blobDir = repoPaths(workDir)
+	var defBookPath string
+	repoDir, defBookPath, blobDir = repoPaths(workDir)
 	workerPoolSize = max(runtime.NumCPU()*2, 2)
 	taskProgress = &TaskProgress{}
 	taskChan = make(chan *Task, workerPoolSize)
@@ -2084,11 +2137,11 @@ func main() {
 			return
 		}
 		mainBook = make(PasswordBook)
-		if err := encryptBook(mainBook, pwd, defaultBookPath); err != nil {
+		if err := encryptBook(mainBook, pwd, defBookPath); err != nil {
 			fmt.Println("初始化失败：", err)
 			return
 		}
-		bookPath = defaultBookPath
+		bookPath = defBookPath
 		mainPwd = pwd
 		fmt.Println("仓库初始化完成")
 	} else {
