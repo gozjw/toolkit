@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -31,34 +32,32 @@ import (
 )
 
 const (
-	appName     = "gsto"
-	appVersion  = "v1.26.0"
-	repoFolder  = ".gsto"
-	blobFolder  = "blob"
-	blockSuffix = ".ge"
-	bookSuffix  = ".gs"
-	lockSuffix  = ".lock"
-	ignoreName  = "ignore.txt"
-	fekLen      = 32
-	saltLen     = 16
-	nonceLen    = 12 // 密码本，blob都用这个配置
-	gcmTagSize  = 16
-	blockSize   = 1 << 20 // 1 MiB
+	appName      = "gsto"
+	appVersion   = "v1.26.0"
+	repoFolder   = ".gsto"
+	blobFolder   = "blob"
+	blockSuffix  = ".ge"
+	bookSuffix   = ".gs"
+	lockFileName = "lock"
+	ignoreName   = "ignore.txt"
+	fekLen       = 32
+	saltLen      = 16
+	nonceLen     = 12 // 密码本，blob都用这个配置
+	gcmTagSize   = 16
+	blockSize    = 1 << 20 // 1 MiB
 )
 
 var (
-	workDir      string
-	repoDir      string
-	blobDir      string
-	bookPath     string
-	mainPwd      []byte
-	mainBook     PasswordBook
-	defBookName  = "book" + bookSuffix
-	wipeTempName = appName + "_wipe_tmp"
-
-	lockFile    string
-	dstLockFile string
-
+	workDir         string
+	repoDir         string
+	blobDir         string
+	bookPath        string
+	mainPwd         []byte
+	mainBook        PasswordBook
+	defBookName     = "book" + bookSuffix
+	wipeTempName    = appName + "_wipe_tmp"
+	repoLock        *RepoLock
+	dstRepoLock     *RepoLock
 	lineReader      = bufio.NewReader(os.Stdin)
 	bufPool         = sync.Pool{New: func() any { return make([]byte, blockSize) }}
 	taskChan        chan *Task
@@ -179,46 +178,69 @@ func loadIgnore(repoAbs string) (Ignore, error) {
 	return ign, scanner.Err()
 }
 
-func createRepoLock(repoAbs string) string {
+type RepoLock struct {
+	token string
+	path  string
+}
+
+func createRepoLock(repoAbs string) *RepoLock {
 	b := make([]byte, 4)
 	_, err := rand.Read(b)
 	if err != nil {
-		return ""
+		return nil
 	}
 	for i := range 4 {
 		b[i] = b[i]%10 + '0'
 	}
-
-	lockPath := filepath.Join(repoAbs, string(b)+lockSuffix)
+	token := string(b)
+	lockPath := filepath.Join(repoAbs, lockFileName)
 	f, err := os.Create(lockPath)
 	if err != nil {
-		return ""
+		return nil
 	}
-	f.Close()
-	return lockPath
+	defer f.Close()
+	_, err = f.WriteString(token)
+	if err != nil {
+		_ = os.Remove(lockPath)
+		return nil
+	}
+	return &RepoLock{
+		token: token,
+		path:  lockPath,
+	}
 }
 
-func removeRepoLock(lockPath string) {
-	if lockPath == "" {
+func removeRepoLock(lock *RepoLock) {
+	if lock == nil || lock.token == "" {
 		return
 	}
-	err := os.Remove(lockPath)
+	f, err := os.OpenFile(lock.path, os.O_RDWR, 0644)
 	if err != nil {
-		fmt.Println("删除锁失败：", err)
+		return
 	}
+	defer f.Close()
+	buf, err := io.ReadAll(f)
+	if err != nil {
+		return
+	}
+	if lock.token != strings.TrimSpace(string(buf)) {
+		return
+	}
+	f.Truncate(0)
 }
 
 func isRepoLocked(repoDir string) bool {
-	entries, err := os.ReadDir(repoDir)
+	lockPath := filepath.Join(repoDir, lockFileName)
+	f, err := os.Open(lockPath)
 	if err != nil {
 		return false
 	}
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), lockSuffix) {
-			return true
-		}
+	defer f.Close()
+	buf, err := io.ReadAll(f)
+	if err != nil {
+		return false
 	}
-	return false
+	return len(bytes.TrimSpace(buf)) > 0
 }
 
 func getDiskFree(dir string) (freeBytes uint64, totalBytes uint64, err error) {
@@ -1596,8 +1618,8 @@ func doSync() {
 	var dstBook = make(PasswordBook)
 	var dstPwd []byte
 	defer func() {
-		removeRepoLock(dstLockFile)
-		dstLockFile = ""
+		removeRepoLock(dstRepoLock)
+		dstRepoLock = nil
 		wipeBytes(dstPwd)
 		destroyBook(dstBook)
 	}()
@@ -1615,7 +1637,7 @@ func doSync() {
 			fmt.Println("初始化失败：", err)
 			return
 		}
-		dstLockFile = createRepoLock(dstRepoDir)
+		dstRepoLock = createRepoLock(dstRepoDir)
 		pwd, err := readNewPassword()
 		if err != nil {
 			fmt.Println(err)
@@ -1631,7 +1653,7 @@ func doSync() {
 			fmt.Println("仓库已锁定")
 			return
 		}
-		dstLockFile = createRepoLock(dstRepoDir)
+		dstRepoLock = createRepoLock(dstRepoDir)
 		book, pwd, bp, err := unlockRepoAt(dstRepoDir)
 		if err != nil {
 			fmt.Printf("\n打开仓库失败：%v\n", err)
@@ -2019,13 +2041,13 @@ func showInitPrompt() {
 }
 
 func printHelp(exeName string) {
-	fmt.Println("文件加密工具，用法：")
+	fmt.Println("\n文件加密工具\n\n用法：")
 	fmt.Printf("  %s              # 使用当前目录作为仓库目录，等于：%s .\n", exeName, exeName)
 	fmt.Printf("  %s <DIR>        # 指定仓库所在目录，示例：%s D:\\myrepo\n", exeName, exeName)
 	fmt.Printf("  %s -w <DRIVE>:  # 擦除指定分区空余空间，示例：%s -w E:\n", exeName, exeName)
 	fmt.Printf("  %s -h|--help    # 显示帮助\n", exeName)
-	fmt.Printf("\n提示：可编辑 %s/%s 添加忽略规则，#开头为注释\n", repoFolder, ignoreName)
-	fmt.Printf("提示：可手动删除 %s 内所有后缀为 %s 的文件解锁仓库\n\n", repoFolder, lockSuffix)
+	fmt.Printf("\n提示：\n  1.可编辑 %s/%s 添加忽略规则\n", repoFolder, ignoreName)
+	fmt.Printf("  2.若长时间被锁定，可删除 %s/%s 解锁\n\n", repoFolder, lockFileName)
 }
 
 func main() {
@@ -2105,12 +2127,12 @@ func main() {
 		<-ctx.Done()
 		time.Sleep(200 * time.Millisecond)
 		fmt.Println("\n\n收到中断信号，正在退出...")
-		removeRepoLock(lockFile)
-		removeRepoLock(dstLockFile)
+		removeRepoLock(repoLock)
+		removeRepoLock(dstRepoLock)
 		os.Exit(1)
 	}()
 	defer func() {
-		removeRepoLock(lockFile)
+		removeRepoLock(repoLock)
 		close(taskChan)
 		destroyMainBook()
 		wipeBytes(mainPwd)
@@ -2130,7 +2152,7 @@ func main() {
 			fmt.Println("初始化失败：", err)
 			return
 		}
-		lockFile = createRepoLock(repoDir)
+		repoLock = createRepoLock(repoDir)
 		pwd, err := readNewPassword()
 		if err != nil {
 			fmt.Println(err)
@@ -2150,7 +2172,7 @@ func main() {
 			fmt.Println("仓库已锁定")
 			return
 		}
-		lockFile = createRepoLock(repoDir)
+		repoLock = createRepoLock(repoDir)
 		book, pwd, bp, err := unlockRepoAt(repoDir)
 		if err != nil {
 			fmt.Println("解锁失败：", err)
