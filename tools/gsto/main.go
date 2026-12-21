@@ -105,13 +105,6 @@ type TaskResult struct {
 	err   error
 }
 
-type SyncResult struct {
-	addList    []string
-	updateList []string
-	failList   []string
-	skipped    int
-}
-
 type FileMeta struct {
 	MTime time.Time `json:"mtime"`
 	CTime time.Time `json:"ctime,omitzero"`
