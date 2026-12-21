@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -201,7 +200,7 @@ func createRepoLock(repoAbs string) *RepoLock {
 	defer f.Close()
 	_, err = f.WriteString(token)
 	if err != nil {
-		_ = os.Remove(lockPath)
+		os.Remove(lockPath)
 		return nil
 	}
 	return &RepoLock{
@@ -214,33 +213,23 @@ func removeRepoLock(lock *RepoLock) {
 	if lock == nil || lock.token == "" {
 		return
 	}
-	f, err := os.OpenFile(lock.path, os.O_RDWR, 0644)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	buf, err := io.ReadAll(f)
+	buf, err := os.ReadFile(lock.path)
 	if err != nil {
 		return
 	}
 	if lock.token != strings.TrimSpace(string(buf)) {
 		return
 	}
-	f.Truncate(0)
+	os.Remove(lock.path)
 }
 
 func isRepoLocked(repoDir string) bool {
 	lockPath := filepath.Join(repoDir, lockFileName)
-	f, err := os.Open(lockPath)
+	stat, err := os.Stat(lockPath)
 	if err != nil {
 		return false
 	}
-	defer f.Close()
-	buf, err := io.ReadAll(f)
-	if err != nil {
-		return false
-	}
-	return len(bytes.TrimSpace(buf)) > 0
+	return !stat.IsDir()
 }
 
 func getDiskFree(dir string) (freeBytes uint64, totalBytes uint64, err error) {
