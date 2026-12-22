@@ -473,26 +473,6 @@ func setFileMeta(path string, meta *FileMeta) {
 	_ = windows.SetFileTime(h, &ft, nil, nil)
 }
 
-// absFile：调用方传入已经解析完成的绝对路径（系统分隔符）
-func mustUnderWorkDirAndNotInRepo(absFile string) (string, error) {
-	fileSlash := filepath.ToSlash(absFile)
-	rootSlash := filepath.ToSlash(workDir)
-	repoSlash := filepath.ToSlash(repoDir)
-
-	if fileSlash != rootSlash && !strings.HasPrefix(fileSlash, rootSlash+"/") {
-		return "", errors.New("文件不在仓库目录下，禁止添加")
-	}
-	if fileSlash == repoSlash || strings.HasPrefix(fileSlash, repoSlash+"/") {
-		return "", fmt.Errorf("%s 内部文件不允许加密", repoFolder)
-	}
-
-	rel, err := filepath.Rel(workDir, absFile)
-	if err != nil {
-		return "", err
-	}
-	return filepath.ToSlash(rel), nil
-}
-
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 func readNumber(s string, start int) (uint64, int) {
@@ -542,7 +522,6 @@ func matchAnyPattern(name string, patterns []string) (bool, error) {
 }
 
 func matchBookMultiPattern(book PasswordBook, patterns []string) ([]*BookEntry, error) {
-	start := time.Now()
 	pathSet := make(map[string]struct{})
 	for _, entry := range book {
 		ok, err := matchAnyPattern(entry.RelPath, patterns)
@@ -561,13 +540,17 @@ func matchBookMultiPattern(book PasswordBook, patterns []string) ([]*BookEntry, 
 	sort.Slice(res, func(p, q int) bool {
 		return naturalLess(res[p].RelPath, res[q].RelPath)
 	})
-	fmt.Printf("匹配完成，耗时：%v，匹配数量：%d\n", time.Since(start), len(res))
 	return res, nil
 }
 
-func scanLocalGlob(patterns []string) ([]string, error) {
-	start := time.Now()
-	pathSet := make(map[string]struct{})
+type LocalFileInfo struct {
+	relPath string
+	size    int64
+	modTime time.Time
+}
+
+func scanLocalGlob(patterns []string) ([]LocalFileInfo, error) {
+	pathSet := make(map[string]LocalFileInfo)
 
 	ign, err := loadIgnore(repoDir)
 	if err != nil {
@@ -605,29 +588,25 @@ func scanLocalGlob(patterns []string) ([]string, error) {
 			return err
 		}
 		if m {
-			pathSet[relSlash] = struct{}{}
+			pathSet[relSlash] = LocalFileInfo{
+				relPath: relSlash,
+				size:    info.Size(),
+				modTime: info.ModTime(),
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	list := make([]string, 0, len(pathSet))
-	for k := range pathSet {
-		list = append(list, k)
+	list := make([]LocalFileInfo, 0, len(pathSet))
+	for _, v := range pathSet {
+		list = append(list, v)
 	}
 	sort.Slice(list, func(i, j int) bool {
-		return naturalLess(list[i], list[j])
+		return naturalLess(list[i].relPath, list[j].relPath)
 	})
-	fmt.Printf("扫描完成，耗时：%v，匹配本地文件数量：%d\n", time.Since(start), len(list))
 	return list, nil
-}
-
-func printEntryMatchList(list []*BookEntry) {
-	fmt.Println("\n匹配列表：")
-	for i, entry := range list {
-		fmt.Printf("[%d] %s\n", i+1, entry.RelPath)
-	}
 }
 
 func parseSelection(input string, maxN int) ([]int, error) {
@@ -970,10 +949,6 @@ func encryptSingleFileStream(entry *BookEntry) (bool, error) {
 	if statInfo.IsDir() {
 		return isAdd, fmt.Errorf("不是文件")
 	}
-	rel, err := mustUnderWorkDirAndNotInRepo(absPath)
-	if err != nil {
-		return isAdd, err
-	}
 	meta := &FileMeta{MTime: statInfo.ModTime()}
 	if stat, ok := statInfo.Sys().(*windows.Win32FileAttributeData); ok {
 		meta.CTime = time.Unix(0, stat.CreationTime.Nanoseconds())
@@ -1000,7 +975,6 @@ func encryptSingleFileStream(entry *BookEntry) (bool, error) {
 	if len(entry.FEK) > 0 {
 		wipeBytes(entry.FEK)
 	}
-	entry.RelPath = rel
 	entry.BlobID = blobID
 	entry.FEK = fek
 	entry.Meta = meta
@@ -1253,35 +1227,27 @@ func doEncrypt() {
 	if len(patterns) == 0 {
 		return
 	}
-	list, err := scanLocalGlob(patterns)
+	localFileList, err := scanLocalGlob(patterns)
 	if err != nil {
 		fmt.Printf("扫描错误：%v\n", err)
 		return
 	}
-	if len(list) == 0 {
+	if len(localFileList) == 0 {
 		fmt.Println("没有匹配本地文件")
 		return
 	}
 	var addGroup, updateGroup []encryptItem
-	for _, rel := range list {
-		oldEntry := findEntryByRelPath(mainBook, rel)
+	for _, localFile := range localFileList {
+		oldEntry := findEntryByRelPath(mainBook, localFile.relPath)
 		if oldEntry == nil {
 			addGroup = append(addGroup, encryptItem{
-				rel: rel,
-			})
-			continue
-		}
-		absPath := filepath.Join(workDir, filepath.FromSlash(rel))
-		statInfo, err := os.Stat(absPath)
-		if err != nil {
-			updateGroup = append(updateGroup, encryptItem{
-				entry: oldEntry,
+				rel: localFile.relPath,
 			})
 			continue
 		}
 		if oldEntry.Meta != nil &&
-			statInfo.Size() == oldEntry.Size &&
-			statInfo.ModTime().Equal(oldEntry.Meta.MTime) {
+			localFile.size == oldEntry.Size &&
+			localFile.modTime.Equal(oldEntry.Meta.MTime) {
 			continue
 		}
 		updateGroup = append(updateGroup, encryptItem{
@@ -1298,7 +1264,7 @@ func doEncrypt() {
 		return
 	}
 
-	fmt.Println("\n匹配列表：")
+	fmt.Println("\n========== 预览 ==========")
 	for i, relItem := range itemList {
 		if i < updateCount {
 			fmt.Printf("[%d][更新] %s\n", i+1, relItem.entry.RelPath)
@@ -1320,7 +1286,7 @@ func doEncrypt() {
 		fmt.Println(err)
 		return
 	}
-	procStartTime := time.Now()
+
 	tasks := make([]*Task, 0, len(sel))
 	for _, idx := range sel {
 		item := itemList[idx-1]
@@ -1344,6 +1310,7 @@ func doEncrypt() {
 		return
 	}
 	fmt.Println("正在执行，请勿关闭...")
+	procStartTime := time.Now()
 	results := submitTasks(tasks)
 	var addList, updateList, failList []string
 	for _, resultItem := range results {
@@ -1376,6 +1343,143 @@ func doEncrypt() {
 		time.Since(procStartTime), len(addList), len(updateList), len(failList))
 }
 
+func doSyncDir() {
+	dir, err := readPrompt("输入目录：")
+	if err != nil || dir == "" {
+		return
+	}
+	if len(dir) == 0 {
+		return
+	}
+	var patterns = []string{dir + "/*"}
+	localFileList, err := scanLocalGlob(patterns)
+	if err != nil {
+		fmt.Printf("扫描错误：%v\n", err)
+		return
+	}
+	if len(localFileList) == 0 {
+		fmt.Println("目录下无本地文件")
+		return
+	}
+
+	entrys, err := matchBookMultiPattern(mainBook, patterns)
+	if err != nil {
+		fmt.Printf("匹配错误：%v\n", err)
+		return
+	}
+	var addGroup, updateGroup, deleteGroup []*Task
+	var oldEntry *BookEntry
+	for _, localFile := range localFileList {
+		oldEntry = nil
+		for _, entry := range entrys {
+			if entry.RelPath == localFile.relPath {
+				oldEntry = entry
+				break
+			}
+		}
+		if oldEntry == nil {
+			addGroup = append(addGroup, &Task{
+				typ: TaskEncrypt,
+				entry: &BookEntry{
+					RelPath: localFile.relPath,
+				},
+			})
+			continue
+		}
+		if oldEntry.Meta != nil &&
+			localFile.size == oldEntry.Size &&
+			localFile.modTime.Equal(oldEntry.Meta.MTime) {
+			continue
+		}
+		updateGroup = append(updateGroup, &Task{
+			typ:   TaskEncrypt,
+			entry: oldEntry,
+		})
+	}
+
+loopEntry:
+	for _, entry := range entrys {
+		for _, localFile := range localFileList {
+			if entry.RelPath == localFile.relPath {
+				continue loopEntry
+			}
+		}
+		deleteGroup = append(deleteGroup, &Task{
+			typ:   TaskDelete,
+			entry: entry,
+		})
+	}
+
+	updateCount := len(updateGroup)
+	addCount := len(addGroup)
+	deleteCount := len(deleteGroup)
+	tasks := append(updateGroup, append(addGroup, deleteGroup...)...)
+	if len(tasks) == 0 {
+		fmt.Println("目录下的文件均无变更，无操作！")
+		return
+	}
+
+	fmt.Println("\n========== 预览 ==========")
+	for i, task := range updateGroup {
+		fmt.Printf("[%d][更新] %s\n", i+1, task.entry.RelPath)
+	}
+	if updateCount > 0 && addCount > 0 {
+		fmt.Println()
+	}
+	for i, task := range addGroup {
+		fmt.Printf("[%d][新增] %s\n", i+1, task.entry.RelPath)
+	}
+	if addCount > 0 && deleteCount > 0 {
+		fmt.Println()
+	}
+	for i, task := range deleteGroup {
+		fmt.Printf("[%d][删除] %s\n", i+1, task.entry.RelPath)
+	}
+
+	fmt.Printf("\n[文件统计] 新增：%d 更新：%d 删除：%d\n\n", addCount, updateCount, deleteCount)
+	ans, err := readPrompt(fmt.Sprintf("目录：%s，共 %d 个任务，确认操作？(y/n): ", dir, len(tasks)))
+	if err != nil || ans != "y" {
+		return
+	}
+
+	fmt.Println("正在执行，请勿关闭...")
+	procStartTime := time.Now()
+	results := submitTasks(tasks)
+	var addList, updateList, deleteList, failList []string
+	for _, resultItem := range results {
+		if resultItem.err != nil {
+			failList = append(failList, fmt.Sprintf("[失败] %s：%v",
+				resultItem.entry.RelPath, resultItem.err))
+			continue
+		}
+		if resultItem.typ == TaskDelete {
+			wipeBytes(resultItem.entry.FEK)
+			delete(mainBook, resultItem.entry.BlobID)
+			deleteList = append(deleteList, fmt.Sprintf("%s ok", resultItem.entry.RelPath))
+			continue
+		}
+		newEntry := resultItem.entry
+		mainBook[newEntry.BlobID] = newEntry
+		if resultItem.isAdd {
+			addList = append(addList, fmt.Sprintf("%s ok", newEntry.RelPath))
+		} else {
+			updateList = append(updateList, fmt.Sprintf("%s ok", newEntry.RelPath))
+		}
+	}
+	printResults("加密目录明细", []resultGroup{
+		{"新增", addList},
+		{"更新", updateList},
+		{"删除", deleteList},
+		{"失败", failList},
+	})
+	if err := encryptBook(mainBook, mainPwd, bookPath); err != nil {
+		fmt.Printf("\n保存仓库失败：%v\n", err)
+		return
+	}
+	fmt.Printf("\n处理完成，耗时：%v\n新增：%d 更新：%d 删除：%d 失败：%d\n",
+		time.Since(procStartTime), len(addList), len(updateList), len(deleteList), len(failList))
+}
+
 func doDecrypt() {
 	if len(mainBook) == 0 {
 		fmt.Println("仓库暂无数据")
@@ -1398,7 +1502,10 @@ func doDecrypt() {
 		fmt.Println("没有匹配文件")
 		return
 	}
-	printEntryMatchList(list)
+	fmt.Println("\n========== 预览 ==========")
+	for i, entry := range list {
+		fmt.Printf("[%d] %s\n", i+1, entry.RelPath)
+	}
 	selectionInput, err := readPrompt("\n选择序号（all / 1;3;5-7）：")
 	if err != nil || selectionInput == "" {
 		return
@@ -1408,7 +1515,7 @@ func doDecrypt() {
 		fmt.Println(err)
 		return
 	}
-	procStartTime := time.Now()
+
 	tasks := make([]*Task, 0, len(sel))
 	for _, idx := range sel {
 		entry := list[idx-1]
@@ -1422,6 +1529,7 @@ func doDecrypt() {
 		return
 	}
 	fmt.Println("正在执行，请勿关闭...")
+	procStartTime := time.Now()
 	results := submitTasks(tasks)
 	var okList, failList []string
 	for _, resultItem := range results {
@@ -1432,11 +1540,11 @@ func doDecrypt() {
 			okList = append(okList, fmt.Sprintf("%s ok", resultItem.entry.RelPath))
 		}
 	}
-	printResults("解密明细", []resultGroup{
+	printResults("还原明细", []resultGroup{
 		{"还原", okList},
 		{"失败", failList},
 	})
-	fmt.Printf("\n解密完成，耗时：%v\n还原：%d 失败：%d\n",
+	fmt.Printf("\n还原完成，耗时：%v\n还原：%d 失败：%d\n",
 		time.Since(procStartTime), len(okList), len(failList))
 }
 
@@ -1463,7 +1571,10 @@ func doDelete() {
 		fmt.Println("没有匹配文件")
 		return
 	}
-	printEntryMatchList(list)
+	fmt.Println("\n========== 预览 ==========")
+	for i, entry := range list {
+		fmt.Printf("[%d] %s\n", i+1, entry.RelPath)
+	}
 	selectionInput, err := readPrompt("\n选择序号（all / 1;3;5-7）：")
 	if err != nil || selectionInput == "" {
 		return
@@ -1473,7 +1584,7 @@ func doDelete() {
 		fmt.Println(err)
 		return
 	}
-	procStartTime := time.Now()
+
 	tasks := make([]*Task, 0, len(sel))
 	for _, idx := range sel {
 		entry := list[idx-1]
@@ -1487,6 +1598,7 @@ func doDelete() {
 		return
 	}
 	fmt.Println("正在执行，请勿关闭...")
+	procStartTime := time.Now()
 	results := submitTasks(tasks)
 	var okList, failList []string
 	for _, resultItem := range results {
@@ -1588,7 +1700,7 @@ type SyncItem struct {
 	dstBlob string
 }
 
-func doSync() {
+func doSyncRepo() {
 	dstDir, err := readPrompt("输入目标仓库根目录：")
 	if err != nil || dstDir == "" {
 		return
@@ -1713,8 +1825,8 @@ func doSync() {
 		fmt.Println("已取消同步。")
 		return
 	}
-	procStartTime := time.Now()
 	fmt.Printf("正在执行 %d 个同步任务，请勿关闭...\n", len(tasks))
+	procStartTime := time.Now()
 	results := submitTasks(tasks)
 	var addList, updateList, failList []string
 	for _, resultItem := range results {
@@ -2174,12 +2286,13 @@ func main() {
 	mainMenu := []menuItem{
 		{label: "文件列表", action: doList},
 		{label: "目录列表", action: doListDir},
-		{label: "添加/更新", action: doEncrypt},
-		{label: "还原", action: doDecrypt},
-		{label: "删除", action: doDelete},
+		{label: "加密文件", action: doEncrypt},
+		{label: "同步目录", action: doSyncDir},
+		{label: "解密还原", action: doDecrypt},
+		{label: "删除记录", action: doDelete},
 		{label: "修改密码", action: doChangePassword},
 		{label: "重命名密码本", action: doRenameBook},
-		{label: "同步到其他仓库", action: doSync},
+		{label: "同步仓库", action: doSyncRepo},
 		{label: "清理仓库", action: doCleanRepo},
 	}
 	var menuPair []cellItem
